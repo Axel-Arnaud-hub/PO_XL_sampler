@@ -10,6 +10,7 @@
 #include <cstring>
 #include <vector>
 
+#include "BassSynth.hpp"
 #include "DSP.hpp"
 
 using dsp::clampf;
@@ -62,6 +63,8 @@ struct Voice {
     int filterMode = 0;  // 0 aucun, 1 passe-bas, 2 passe-haut
     dsp::SVF fL, fR;
     uint32_t age = 0;
+    bool synth = false;  // voix du synthé de basse
+    dsp::BassVoiceDSP bass;
 };
 
 constexpr int kMaxBlock = 1024;
@@ -109,6 +112,8 @@ struct SamplerCore {
     std::array<std::array<std::atomic<float>, SC_MAX_SLICES>, SC_NUM_PADS> sliceStart{};
     std::array<std::atomic<int>, SC_NUM_PADS> sliceCount{};
     std::atomic<float> globalPitch{0.0f};
+    std::array<std::atomic<int>, SC_NUM_PADS> padBass{};
+    std::array<std::array<std::atomic<float>, SC_B_COUNT>, SC_NUM_PADS> bassParams{};
 
     // --- bus de pads et bus d'effets partagés
     std::vector<float> padBufL, padBufR;
@@ -190,6 +195,9 @@ struct SamplerCore {
         for (auto &m : mute) m.store(0);
         for (auto &s : solo) s.store(0);
         for (auto &k : padKind) k.store(0);
+        for (auto &b : padBass) b.store(0);
+        for (auto &pad : bassParams)
+            for (auto &x : pad) x.store(0.0f);
         for (auto &c : sliceCount) c.store(0);
         for (auto &pad : sliceStart)
             for (auto &x : pad) x.store(0.0f);
@@ -260,6 +268,10 @@ struct SamplerCore {
     // ---------------------------------------------------------------- voix
     // slice >= 0 : joue seulement ce morceau (pads batterie)
     void startVoice(int pad, float velocity, float semitones, int slice = -1) {
+        if (padBass[pad].load(std::memory_order_relaxed)) {
+            startBassVoice(pad, velocity, semitones);
+            return;
+        }
         const int sid = padSample[pad].load(std::memory_order_relaxed);
         if (sid < 0 || sid >= SC_MAX_SAMPLES) return;
         const SampleBuffer *buf = samples[sid].load(std::memory_order_acquire);
@@ -345,7 +357,61 @@ struct SamplerCore {
         }
     }
 
+    Voice &allocateVoice(int pad) {
+        for (auto &v : voices) {
+            if (v.active && v.pad == pad && !v.stopping) {
+                v.stopping = true;
+                v.fadeInc = 1.0f / (0.003f * sr);
+            }
+        }
+        for (auto &v : voices)
+            if (!v.active) return v;
+        Voice *oldest = &voices[0];
+        for (auto &v : voices)
+            if (v.age < oldest->age) oldest = &v;
+        return *oldest;
+    }
+
+    void startBassVoice(int pad, float velocity, float semitones) {
+        const PadParams &p = params[pad];
+        Voice &v = allocateVoice(pad);
+        v = Voice{};
+        v.active = true;
+        v.synth = true;
+        v.pad = pad;
+        v.age = ++ageCounter;
+        float bp[SC_B_COUNT];
+        for (int i = 0; i < SC_B_COUNT; ++i) bp[i] = bassParams[pad][i].load(std::memory_order_relaxed);
+        const float semis = semitones + p.get(SC_P_PITCH) + globalPitch.load(std::memory_order_relaxed);
+        v.bass.start(bp, sr, semis, velocity);
+        const float gain = p.get(SC_P_GAIN);
+        const float pan = clampf(p.get(SC_P_PAN), -1.0f, 1.0f);
+        const float angle = (pan + 1.0f) * 0.25f * dsp::kPi;
+        v.gainL = gain * std::cos(angle) * 1.41421356f;
+        v.gainR = gain * std::sin(angle) * 1.41421356f;
+        v.env = 1.0f;
+        v.attackInc = 1.0f;
+    }
+
     inline void renderVoice(Voice &v, float &outL, float &outR) {
+        if (v.synth) {
+            float s = v.bass.process();
+            if (v.bass.done) {
+                v.active = false;
+                return;
+            }
+            if (v.stopping) {
+                v.fade -= v.fadeInc;
+                if (v.fade <= 0) {
+                    v.active = false;
+                    return;
+                }
+                s *= v.fade;
+            }
+            outL += s * v.gainL;
+            outR += s * v.gainR;
+            return;
+        }
         const SampleBuffer &b = *v.buf;
         const bool forward = v.inc > 0;
         const double remaining = forward ? (v.regionEnd - v.pos) : (v.pos - v.regionStart);
@@ -632,7 +698,7 @@ struct SamplerCore {
     void render(float *outL, float *outR, int frames) {
         // 1. voix dont le sample a été retiré : on les coupe
         for (auto &v : voices)
-            if (v.active && samples[v.sampleId].load(std::memory_order_acquire) != v.buf) v.active = false;
+            if (v.active && !v.synth && samples[v.sampleId].load(std::memory_order_acquire) != v.buf) v.active = false;
 
         bool anySolo = false;
         for (int p = 0; p < SC_NUM_PADS; ++p)
@@ -999,6 +1065,31 @@ void sc_set_pad_slices(SamplerCore *core, int pad, const float *starts, int coun
     core->sliceCount[pad].store(0);  // désactive pendant l'écriture
     for (int i = 0; i < count; ++i) core->sliceStart[pad][i].store(starts ? clampf(starts[i], 0.0f, 1.0f) : 0.0f);
     core->sliceCount[pad].store(count);
+}
+
+void sc_set_pad_bass(SamplerCore *core, int pad, const float *params, int count) {
+    if (!core || pad < 0 || pad >= SC_NUM_PADS) return;
+    if (!params) {
+        core->padBass[pad].store(0);
+        return;
+    }
+    count = std::min(count, static_cast<int>(SC_B_COUNT));
+    for (int i = 0; i < count; ++i)
+        if (std::isfinite(params[i])) core->bassParams[pad][i].store(params[i], std::memory_order_relaxed);
+    core->padBass[pad].store(1);
+}
+
+int sc_render_bass(const float *params, int count, double sampleRate, float semitones, float *out, int maxFrames) {
+    if (!params || !out || maxFrames <= 0 || count < SC_B_COUNT) return 0;
+    dsp::BassVoiceDSP v;
+    v.start(params, static_cast<float>(sampleRate), semitones, 1.0f);
+    int n = 0;
+    while (n < maxFrames) {
+        const float s = v.process();
+        if (v.done) break;
+        out[n++] = s;
+    }
+    return n;
 }
 
 void sc_set_global_pitch(SamplerCore *core, float semitones) {

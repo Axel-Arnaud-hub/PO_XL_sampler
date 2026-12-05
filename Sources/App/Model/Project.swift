@@ -127,6 +127,11 @@ struct PadConfig: Codable, Equatable {
     var scLength: Float = 4
     var scCurve: Float = 0.5
     var scMask = 0x1111         // pas 1, 5, 9, 13
+    var kick: KickParams?       // pad joué par le synthé de kick au lieu d'un sample
+    var bass: BassParams?       // pad joué par le synthé de basse (temps réel)
+
+    /// Le pad produit un son (sample, kick ou basse).
+    var hasContent: Bool { sampleFile != nil || bass != nil }
 
     init() {}
 
@@ -172,6 +177,8 @@ struct PadConfig: Codable, Equatable {
         scLength = try c.decodeIfPresent(Float.self, forKey: .scLength) ?? d.scLength
         scCurve = try c.decodeIfPresent(Float.self, forKey: .scCurve) ?? d.scCurve
         scMask = try c.decodeIfPresent(Int.self, forKey: .scMask) ?? d.scMask
+        kick = try? c.decodeIfPresent(KickParams.self, forKey: .kick)
+        bass = try? c.decodeIfPresent(BassParams.self, forKey: .bass)
     }
 }
 

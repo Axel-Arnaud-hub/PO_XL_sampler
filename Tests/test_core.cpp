@@ -107,6 +107,22 @@ int main(){
   CHECK(early<late*0.5,"sidechain baisse le niveau au début du pas");
   float curve[8]; sc_sidechain_curve(1,0.5f,curve,8); CHECK(curve[1]<0.3f && curve[7]>curve[1],"courbe du sidechain");
   sc_set_playing(c,0);
+  // --- lot 3 : synthé de kick
+  { std::vector<float> k(48000*3); float kp[SC_K_COUNT]={62,48,26,700,0.85f,0.6f,3,0.95f,0.66f,0.8f};
+    int nk=sc_render_kick(kp,SC_K_COUNT,48000,k.data(),(int)k.size()); float pk=0; bool nan=false;
+    for(int i=0;i<nk;i++){ pk=std::max(pk,fabsf(k[i])); if(!std::isfinite(k[i])) nan=true; }
+    CHECK(nk>30000 && !nan && pk>0.9f && pk<0.95f,"kick gabber calculé et normalisé");
+    CHECK(sc_load_sample(c,2,k.data(),k.data(),nk)==1,"kick chargé comme sample"); }
+  // --- lot 3b : synthé de basse en temps réel
+  { float bp[SC_B_COUNT]={0,10,0.5f,0.4f,0,12,15,350,0.45f,0.8f,80,1,200,0.5f,0,0.75f,1};
+    sc_set_pad_bass(c,20,bp,SC_B_COUNT); sc_set_playing(c,0); run(100,peak,bad);
+    peak=0; bad=false; sc_trigger(c,20,1,12,-1); run(10,peak,bad);
+    CHECK(!bad && peak>0.1,"la basse sonne sans sample"); 
+    int live=0; for(int b=0;b<100;b++){ sc_render(c,ol.data(),orr.data(),256); if(sc_active_pads(c,1)&(1<<4)) live++; }
+    CHECK(live>=25 && live<=40,"la note de basse dure ~200 ms");
+    std::vector<float> nb(96000); int nn=sc_render_bass(bp,SC_B_COUNT,48000,0,nb.data(),96000);
+    CHECK(nn>9000 && nn<10000,"rendu hors temps réel d'une note");
+    sc_set_pad_bass(c,20,nullptr,0); }
   sc_destroy(c);
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

@@ -204,9 +204,9 @@ struct PadGridContainer: View {
         switch state.mode {
         case .sounds:
             if state.recordingPad == pad { return PadCellInfo(label: "● rec", fill: .red) }
-            let has = cfg.sampleFile != nil
+            let has = cfg.hasContent
             return PadCellInfo(label: has ? cfg.name : "\(index + 1)",
-                               sub: cfg.kind == .drum ? "▪︎ batterie" : "♪",
+                               sub: cfg.bass != nil ? "basse" : (cfg.kick != nil ? "kick" : (cfg.kind == .drum ? "▪︎ batterie" : "♪")),
                                fill: sounding ? .soft : (has ? .filled : .empty),
                                border: pad == state.selectedPad ? .accent : .normal,
                                bright: has)
@@ -238,11 +238,11 @@ struct PadGridContainer: View {
         case .fx:
             return PadCellInfo(label: fxNames[index], fill: .filled, bright: true)
         case .mix:
-            let name = cfg.sampleFile != nil ? cfg.name : "\(index + 1)"
+            let name = cfg.hasContent ? cfg.name : "\(index + 1)"
             if cfg.soloed { return PadCellInfo(label: name, sub: "solo", fill: .accent) }
             if cfg.muted { return PadCellInfo(label: name, sub: "mute", fill: .empty) }
-            return PadCellInfo(label: name, fill: sounding ? .soft : (cfg.sampleFile != nil ? .filled : .empty),
-                               bright: cfg.sampleFile != nil)
+            return PadCellInfo(label: name, fill: sounding ? .soft : (cfg.hasContent ? .filled : .empty),
+                               bright: cfg.hasContent)
         case .patterns:
             let order = state.project.chain.enumerated().filter { $0.element == index }.map { "\($0.offset + 1)" }
             let playing = state.isPlaying && live.playingPattern == index

@@ -146,6 +146,49 @@ unsigned int sc_active_pads(SamplerCore *core, int bank);
 // Renvoie un numéro de version qui change à chaque nouvelle fenêtre.
 unsigned int sc_read_scope(SamplerCore *core, float *minOut, float *maxOut, int bins);
 
+// --- Synthé de kick (thread UI) -----------------------------------------
+enum {
+    SC_K_TUNE = 0,      // Hz de la note finale, 25..120
+    SC_K_PUNCH,         // départ de la chute de hauteur, en demi-tons
+    SC_K_PITCH_DECAY,   // durée de la chute de hauteur, ms
+    SC_K_LENGTH,        // longueur, ms
+    SC_K_CURVE,         // 0 chute rapide (bouncy) .. 1 tenue puis coupure (hardcore)
+    SC_K_CLICK,         // attaque bruitée 0..1
+    SC_K_DRIVE_TYPE,    // 0 off, 1 douce, 2 dure, 3 gabber
+    SC_K_DRIVE,         // 0..1
+    SC_K_TONE,          // 0..1 (1 = ouvert)
+    SC_K_TAIL,          // grondement de la queue 0..1
+    SC_K_COUNT
+};
+// Calcule un kick mono dans out. Renvoie le nombre de frames écrites.
+int sc_render_kick(const float *params, int count, double sampleRate, float *out, int maxFrames);
+
+// --- Synthé de basse (temps réel) ---------------------------------------
+enum {
+    SC_B_WAVE = 0,      // 0 dent de scie, 1 carré, 2 sinus
+    SC_B_DETUNE,        // désaccord de la 2e voix, cents 0..50 (reese)
+    SC_B_SUB,           // sinus sur la fondamentale (poids dans le grave) 0..1
+    SC_B_OCT_UP,        // couche une octave au-dessus 0..1
+    SC_B_OCTAVE,        // octave de base, -3..2 (0 = do2, 65 Hz)
+    SC_B_BOUNCE,        // rebond de hauteur, demi-tons
+    SC_B_BOUNCE_TIME,   // ms
+    SC_B_CUTOFF,        // Hz
+    SC_B_RESO,          // 0..1
+    SC_B_FENV,          // profondeur de l'enveloppe de filtre 0..1
+    SC_B_FDECAY,        // ms
+    SC_B_ATTACK,        // ms
+    SC_B_LENGTH,        // ms
+    SC_B_CURVE,         // 0 tenu .. 1 court et sec
+    SC_B_REVERSE,       // 1 = enveloppe inversée (reverse bass)
+    SC_B_DRIVE,         // 0..1
+    SC_B_LEVEL,         // 0..2
+    SC_B_COUNT
+};
+// Fait jouer le pad par le synthé de basse (params = SC_B_COUNT valeurs), ou le rend au sample (params = NULL).
+void sc_set_pad_bass(SamplerCore *core, int pad, const float *params, int count);
+// Calcule une note de basse hors temps réel (aperçu, export). Renvoie le nombre de frames.
+int sc_render_bass(const float *params, int count, double sampleRate, float semitones, float *out, int maxFrames);
+
 // --- Analyse (thread UI) --------------------------------------------------
 // Détecte les attaques d'un signal mono. Écrit les positions (en frames)
 // dans out, la première est toujours 0. Renvoie le nombre trouvé.

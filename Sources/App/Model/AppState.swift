@@ -240,6 +240,12 @@ final class AppState: ObservableObject {
         let id = cfg.sampleFile.flatMap { samples[$0]?.id } ?? -1
         sc_set_pad_sample(core, Int32(pad), id)
         sc_set_pad_kind(core, Int32(pad), cfg.kind == .drum ? 1 : 0)
+        if let bass = cfg.bass {
+            let values = bass.array
+            sc_set_pad_bass(core, Int32(pad), values, Int32(values.count))
+        } else {
+            sc_set_pad_bass(core, Int32(pad), nil, 0)
+        }
         cfg.slices.withUnsafeBufferPointer {
             sc_set_pad_slices(core, Int32(pad), $0.baseAddress, Int32($0.count))
         }
@@ -584,6 +590,63 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Synthé de kick
+
+    func isKick(_ pad: Int) -> Bool { project.pads[pad].kick != nil }
+
+    /// Transforme le pad en synthé de kick (preset bouncy par défaut).
+    func makeKick(pad: Int) {
+        var cfg = PadConfig(kind: .melodic)
+        cfg.kick = KickParams.presets[0]
+        cfg.sampleFile = "kick-" + UUID().uuidString
+        cfg.name = "kick"
+        project.pads[pad] = cfg
+        renderKick(pad: pad)
+        releaseUnusedSamples()
+        preview(pad)
+    }
+
+    func setKick(_ params: KickParams, pad: Int, audition: Bool = false) {
+        project.pads[pad].kick = params
+        renderKick(pad: pad)
+        if audition { preview(pad) }
+    }
+
+    private func renderKick(pad: Int) {
+        guard let kick = project.pads[pad].kick, let key = project.pads[pad].sampleFile else { return }
+        loadIntoEngine(file: key, data: kick.render(sampleRate: audio.sampleRate))
+        apply(pad)
+    }
+
+    // MARK: - Synthé de basse
+
+    @Published private(set) var bassPeaks: [Int: [Float]] = [:]
+
+    func isBass(_ pad: Int) -> Bool { project.pads[pad].bass != nil }
+
+    func makeBass(pad: Int) {
+        var cfg = PadConfig(kind: .melodic)
+        cfg.bass = BassParams.presets[1]
+        cfg.name = "basse"
+        project.pads[pad] = cfg
+        apply(pad)
+        bassPeaks[pad] = cfg.bass?.previewPeaks(sampleRate: audio.sampleRate)
+        releaseUnusedSamples()
+        preview(pad)
+    }
+
+    func setBass(_ params: BassParams, pad: Int, audition: Bool = false) {
+        project.pads[pad].bass = params
+        apply(pad)
+        bassPeaks[pad] = params.previewPeaks(sampleRate: audio.sampleRate)
+        if audition { preview(pad) }
+    }
+
+    func bassPreview(_ pad: Int) -> [Float] {
+        if let peaks = bassPeaks[pad] { return peaks }
+        return project.pads[pad].bass?.previewPeaks(sampleRate: audio.sampleRate) ?? []
+    }
+
     // MARK: - Découpe (pads batterie)
 
     enum ChopMethod {
@@ -667,7 +730,11 @@ final class AppState: ObservableObject {
             }
         }
         for pad in 0..<Layout.pads {
-            if let file = project.pads[pad].sampleFile { ensureLoaded(file) }
+            if let kick = project.pads[pad].kick, let key = project.pads[pad].sampleFile {
+                loadIntoEngine(file: key, data: kick.render(sampleRate: audio.sampleRate))
+            } else if let file = project.pads[pad].sampleFile {
+                ensureLoaded(file)
+            }
             apply(pad)
         }
         for p in 0..<Layout.patterns { sc_set_pattern_length(core, Int32(p), Int32(project.patternLengths[p])) }

@@ -13,6 +13,6 @@ Sampler iOS perso inspiré du PO-33, pour iPhone 16.
 ## Tester le moteur sur un ordinateur
 
 ```
-g++ -std=c++20 -O2 -I Sources/Core Sources/Core/SamplerCore.cpp Tests/test_core.cpp -o test_core
+g++ -std=c++20 -O2 -I Sources/Core Sources/Core/SamplerCore.cpp Sources/Core/KickSynth.cpp Tests/test_core.cpp -o test_core
 ./test_core
 ```

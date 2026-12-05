@@ -28,7 +28,7 @@ struct ContextBarView: View {
         let cfg = state.selected
         return HStack(spacing: 6) {
             Text(state.padLabel(state.selectedPad)).font(Theme.mono(12, .semibold)).foregroundStyle(accent)
-            Text(cfg.sampleFile != nil ? cfg.name : "vide").font(Theme.mono(12)).foregroundStyle(Theme.text).lineLimit(1)
+            Text(cfg.hasContent ? cfg.name : "vide").font(Theme.mono(12)).foregroundStyle(Theme.text).lineLimit(1)
             Text(cfg.kind == .drum ? "· batterie" : "· mélodique").font(Theme.mono(11)).foregroundStyle(Theme.dim)
         }
     }

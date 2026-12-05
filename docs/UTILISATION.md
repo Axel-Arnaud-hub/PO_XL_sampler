@@ -60,6 +60,35 @@ inversée. Le fichier d'origine n'est jamais modifié.
   Il agit pendant la lecture.
 - « copier ces effets sur la banque » applique les réglages aux 15 autres pads.
 
+## Synthé de kick
+
+Dans **éditer**, sur un pad vide : « créer un synthé de kick » (ou « → synthé
+kick » sur un pad qui contient un sample). L'écran du synthé montre la forme
+d'onde (touche-la pour écouter) et cinq presets : bouncy, hardbounce, hard
+techno, hardcore, gabber. Réglages : accord (avec la note), punch et vitesse de
+la chute de hauteur, longueur, courbe (bouncy ou tenu), grondement de la
+queue, click, saturation (douce, dure, gabber), drive et tonalité.
+
+Le kick est calculé à 4x la fréquence puis filtré, donc sans aliasing même en
+gabber. Il passe ensuite par les effets du pad (sidechain, delay...) comme un
+sample. En mode **jouer**, il se joue sur la gamme.
+
+## Synthé de basse
+
+Dans **éditer**, sur un pad vide : « synthé de basse ». Presets : donky,
+hardbounce, bouncy, reverse bass, reese, hyperpop, B3K. Un mini-clavier permet
+d'essayer les notes et les sauts d'octave directement sur l'écran du synthé.
+
+Réglages : forme d'onde (scie, carré, sinus), octave, désaccord (reese), sub,
+couche à l'octave supérieure, rebond de hauteur et sa vitesse, filtre
+(coupure, résonance, enveloppe et sa durée), enveloppe inversée (reverse
+bass), longueur, courbe, attaque, drive, niveau.
+
+La basse est jouée en temps réel : chaque note garde la même durée quelle que
+soit sa hauteur. En mode **jouer**, les pads suivent la gamme. Pour le style
+B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
+`docs/SYNTHE-BASSE.md`.
+
 ## Réglages
 
 Tempo au dixième, swing, **transposition de tout le projet** (de −12 à +12
@@ -95,6 +124,6 @@ Si quelque chose plante, envoie-moi le contenu de `journal.txt`.
 ## Pas encore dans cette version
 
 Mode stretch, parameter locks, probabilité et micro-timing, mode chanson
-éditable, export WAV et stems pour FL Studio, synthés kick et basse, granulizer,
+éditable, export WAV et stems pour FL Studio, granulizer,
 interpolation sinc (la lecture utilise pour l'instant une interpolation de
 Hermite à 4 points), mètre LUFS.

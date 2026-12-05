@@ -71,6 +71,14 @@ struct PadEditorView: View {
                     }
                     if tab == 1 {
                         PadFxView(pad: pad)
+                    } else if state.isBass(pad) {
+                        BassSynthView(pad: pad)
+                        basicSection
+                        footer
+                    } else if state.isKick(pad) {
+                        KickSynthView(pad: pad)
+                        paramsSection
+                        footer
                     } else if state.hasSample(pad) {
                         kindPicker
                         waveformSection
@@ -79,6 +87,14 @@ struct PadEditorView: View {
                         footer
                     } else {
                         kindPicker
+                        HStack(spacing: 6) {
+                            PillButton(title: "synthé de kick", icon: "waveform.path", on: true, accent: accent) {
+                                state.makeKick(pad: pad)
+                            }
+                            PillButton(title: "synthé de basse", icon: "waveform", on: true, accent: accent) {
+                                state.makeBass(pad: pad)
+                            }
+                        }
                         Text("pad vide. arme « sampler » puis maintiens ce pad en mode sons, ou utilise « importer ».")
                             .font(Theme.mono(12)).foregroundStyle(Theme.dim)
                     }
@@ -148,6 +164,21 @@ struct PadEditorView: View {
         }
     }
 
+    /// Réglages communs d'un pad synthé de basse.
+    private var basicSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ParamSlider(title: "volume du pad", value: gainDb, range: -48...12) { db in
+                db <= -47.5 ? "−∞" : String(format: "%+.1f dB", db)
+            }
+            ParamSlider(title: "pan", value: bind(\.pan), range: -1...1) { v in
+                abs(v) < 0.02 ? "c" : (v < 0 ? String(format: "g %.0f", -v * 100) : String(format: "d %.0f", v * 100))
+            }
+            ParamSlider(title: "transposition", value: bind(\.pitch), range: -24...24, step: 1) { v in
+                String(format: "%+.0f st", v)
+            }
+        }
+    }
+
     private var paramsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             ParamSlider(title: "volume", value: gainDb, range: -48...12) { db in
@@ -178,7 +209,12 @@ struct PadEditorView: View {
 
     private var footer: some View {
         HStack {
-            PillButton(title: "normaliser", accent: accent) { state.normalizePad(pad) }
+            if state.isKick(pad) || state.isBass(pad) {
+                Text("pour revenir à un sample : vide le pad").font(Theme.mono(10)).foregroundStyle(Theme.dim)
+            } else {
+                PillButton(title: "normaliser", accent: accent) { state.normalizePad(pad) }
+                PillButton(title: "→ synthé kick", accent: accent) { state.makeKick(pad: pad) }
+            }
             Spacer()
             Button(role: .destructive) {
                 state.clearPad(pad)

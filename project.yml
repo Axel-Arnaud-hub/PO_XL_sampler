@@ -37,6 +37,6 @@ targets:
         PRODUCT_NAME: Sampler
         SWIFT_OBJC_BRIDGING_HEADER: Sources/App/Sampler-Bridging-Header.h
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "1.2.0"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "1.4.1"
+        CURRENT_PROJECT_VERSION: "7"
         GENERATE_INFOPLIST_FILE: NO
