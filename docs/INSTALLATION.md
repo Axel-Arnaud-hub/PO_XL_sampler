@@ -75,9 +75,11 @@ mettra en place plus tard.
 
 ## À chaque nouvelle version
 
-```
-git add .
+Dans PowerShell, depuis le dossier du dépôt :
+```powershell
+git add -A
 git commit -m "Ce qui a changé"
 git push
 ```
-Puis étapes 3 et 5.
+Puis étapes 3 et 5. Réinstaller par-dessus avec Sideloadly garde tes samples et
+ton projet, tant que l'identifiant de l'appli (com.axel.sampler) ne change pas.

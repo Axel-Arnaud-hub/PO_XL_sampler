@@ -5,3 +5,5 @@ Payload/
 *.ipa
 .DS_Store
 xcuserdata/
+# Généré par XcodeGen à partir de project.yml
+Resources/Info.plist

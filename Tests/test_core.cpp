@@ -1,0 +1,69 @@
+#include "SamplerCore.h"
+#include <cstdio>
+#include <cmath>
+#include <vector>
+#include <chrono>
+#include <random>
+static int fails=0;
+#define CHECK(c, msg) do{ if(!(c)){ printf("ECHEC: %s\n", msg); fails++; } else printf("ok: %s\n", msg);}while(0)
+
+int main(){
+  const double sr=48000; auto*c=sc_create(sr);
+  // sample: kick-like 0.5 s + noise burst at 0.25s
+  int n=24000; std::vector<float> L(n),R(n);
+  std::mt19937 rng(1); std::uniform_real_distribution<float> u(-1,1);
+  for(int i=0;i<n;i++){ double t=i/sr; L[i]=R[i]=0.9*sin(2*M_PI*(50+100*exp(-t*30))*t)*exp(-t*8);
+    if(i>12000 && i<14000) L[i]+=0.5f*u(rng)*exp(-(i-12000)/800.0), R[i]=L[i]; }
+  CHECK(sc_load_sample(c,0,L.data(),R.data(),n)==1,"chargement sample");
+  for(int p=0;p<64;p++) sc_set_pad_sample(c,p,0);
+  sc_set_pad_param(c,1,SC_P_PITCH,-12); sc_set_pad_param(c,2,SC_P_REVERSE,1); sc_set_pad_param(c,3,SC_P_FILTER,-0.6f);
+  sc_set_pad_param(c,4,SC_P_FILTER,0.5f); sc_set_pad_param(c,5,SC_P_REVERB,1);
+  std::vector<float> ol(256),orr(256);
+  auto run=[&](int blocks, double& peak, bool& bad){ for(int b=0;b<blocks;b++){ sc_render(c,ol.data(),orr.data(),256); for(int i=0;i<256;i++){ if(!std::isfinite(ol[i])||!std::isfinite(orr[i])) bad=true; peak=std::max(peak,(double)std::max(fabs(ol[i]),fabs(orr[i]))); } sc_collect_garbage(c);} };
+  double peak=0; bool bad=false;
+  sc_trigger(c,0,1,0); run(10,peak,bad); CHECK(peak>0.3,"le pad 0 sonne");
+  // live pads with all params
+  peak=0; for(int p=0;p<6;p++) sc_trigger(c,p,1,0); run(200,peak,bad);
+  CHECK(!bad,"pas de NaN"); CHECK(peak<=0.98,"limiteur : crête <= -0,2 dBFS");
+  // sequencer: 4 on the floor on pad 0
+  for(int s=0;s<16;s+=4) sc_set_step(c,0,0,s,1,0);
+  sc_set_tempo(c,150); sc_set_playing(c,1);
+  int changes=0,last=-2; int stepsSeen[16]={0};
+  for(int b=0;b<400;b++){ sc_render(c,ol.data(),orr.data(),256); int s=sc_get_step(c); if(s!=last){changes++; last=s; if(s>=0&&s<16) stepsSeen[s]++;} }
+  // 400*256 samples = 2.13 s ; at 150bpm a step = 4800 samples -> ~21 steps
+  CHECK(changes>=20 && changes<=23,"le séquenceur avance au bon tempo");
+  int seen=0; for(int i=0;i<16;i++) if(stepsSeen[i]) seen++; CHECK(seen==16,"les 16 pas sont parcourus");
+  // live record: trigger pad 7 while recording
+  sc_set_recording(c,1); sc_trigger(c,7,0.8f,3); sc_render(c,ol.data(),orr.data(),256); sc_set_recording(c,0);
+  int rec=0; for(int s=0;s<16;s++) if(sc_get_step_velocity(c,0,7,s)>0){rec++; CHECK(fabs(sc_get_step_semitones(c,0,7,s)-3)<0.01,"note enregistrée");}
+  CHECK(rec==1,"enregistrement live quantifié sur un pas");
+  // each fx
+  for(int fx=0;fx<16;fx++){ sc_set_fx(c,fx,1); peak=0; bad=false; run(150,peak,bad); sc_set_fx(c,fx,0); run(20,peak,bad);
+    char m[64]; snprintf(m,64,"effet %d stable (crête %.2f)",fx,peak); CHECK(!bad && peak<=1.0 && peak>0.01,m); }
+  // pattern switch & chain
+  sc_set_step(c,1,0,0,1,0); sc_set_pattern(c,1); 
+  bool switched=false; for(int b=0;b<400;b++){ sc_render(c,ol.data(),orr.data(),256); if(sc_get_pattern(c)==1) switched=true; }
+  CHECK(switched,"changement de pattern en fin de boucle");
+  int ch[2]={0,1}; sc_set_chain(c,ch,2); int seen0=0,seen1=0;
+  for(int b=0;b<1000;b++){ sc_render(c,ol.data(),orr.data(),256); if(sc_get_pattern(c)==0) seen0++; else seen1++; }
+  CHECK(seen0>0&&seen1>0,"chaîne de patterns");
+  // mute
+  sc_set_chain(c,nullptr,0); sc_set_mute(c,0,1); sc_set_mute(c,7,1); run(50,peak,bad); peak=0; run(200,peak,bad);
+  CHECK(peak<0.05,"mute coupe la piste (reste : reverb)");
+  sc_set_mute(c,0,0);
+  // replace sample while playing -> no crash
+  for(int k=0;k<50;k++){ sc_load_sample(c,0,L.data(),R.data(),n); sc_trigger(c,0,1,0); run(2,peak,bad);} CHECK(!bad,"remplacement de sample en cours de lecture");
+  sc_unload_sample(c,0); run(5,peak,bad); CHECK(!bad,"déchargement");
+  // perf: 32 voices + all fx
+  sc_load_sample(c,0,L.data(),R.data(),n);
+  for(int p=0;p<32;p++){ sc_set_pad_param(c,p,SC_P_FILTER,-0.3f); sc_trigger(c,p,1,0);} for(int fx: {0,4,11,13,14}) sc_set_fx(c,fx,1);
+  auto t0=std::chrono::steady_clock::now(); for(int b=0;b<1875;b++) sc_render(c,ol.data(),orr.data(),256); auto t1=std::chrono::steady_clock::now();
+  double ms=std::chrono::duration<double,std::milli>(t1-t0).count(); printf("10 s d'audio rendus en %.1f ms (%.1f %% CPU)\n",ms,ms/100);
+  // onsets
+  std::vector<float> mono(48000,0.0f); for(int k=0;k<4;k++) for(int i=0;i<3000;i++) mono[k*12000+2000+i]=0.8f*sin(i*0.05)*exp(-i/600.0);
+  int on[32]; int cnt=sc_detect_onsets(mono.data(),48000,48000,on,32,0.5f);
+  printf("attaques:"); for(int i=0;i<cnt;i++) printf(" %d",on[i]); printf("\n");
+  CHECK(cnt==5,"détection de 4 attaques (+ début)");
+  sc_destroy(c);
+  printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
+}
