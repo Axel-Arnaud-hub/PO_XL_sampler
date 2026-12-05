@@ -1,0 +1,49 @@
+# Compile l'appli sur un Mac de GitHub et produit un .ipa non signé.
+# Le .ipa est signé ensuite sur ton PC par Sideloadly ou SideStore.
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:   # bouton "Run workflow" dans l'onglet Actions
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versions
+        run: xcodebuild -version
+
+      - name: Installer XcodeGen
+        run: brew install xcodegen
+
+      - name: Générer le projet Xcode
+        run: xcodegen generate
+
+      - name: Compiler (sans signature)
+        run: |
+          xcodebuild build \
+            -project Sampler.xcodeproj \
+            -scheme Sampler \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Emballer le .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Sampler.app Payload/
+          zip -qry Sampler.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sampler-ipa
+          path: Sampler.ipa
+          retention-days: 30

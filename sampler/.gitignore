@@ -1,0 +1,7 @@
+# Généré par XcodeGen en CI, à ne pas commiter
+*.xcodeproj/
+build/
+Payload/
+*.ipa
+.DS_Store
+xcuserdata/
