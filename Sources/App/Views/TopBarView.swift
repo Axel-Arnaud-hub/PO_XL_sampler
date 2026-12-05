@@ -5,72 +5,73 @@ struct TopBarView: View {
     @Binding var showSettings: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button {
+        HStack(spacing: 8) {
+            roundButton(icon: state.isPlaying ? "stop.fill" : "play.fill", on: state.isPlaying) {
                 state.togglePlay()
-            } label: {
-                Image(systemName: state.isPlaying ? "stop.fill" : "play.fill")
-                    .font(.title2)
-                    .frame(width: 44, height: 44)
             }
-
-            Button {
+            roundButton(icon: "circle.fill", on: state.liveRecord, onColor: .red) {
                 state.setLiveRecord(!state.liveRecord)
-            } label: {
-                Image(systemName: "record.circle")
-                    .font(.title2)
-                    .foregroundStyle(state.liveRecord ? Color.red : Color.secondary)
-                    .frame(width: 44, height: 44)
             }
-
-            Button {
+            roundButton(icon: "metronome", on: state.metronome) {
                 state.setMetronome(!state.metronome)
-            } label: {
-                Image(systemName: "metronome")
-                    .font(.title3)
-                    .foregroundStyle(state.metronome ? Color.orange : Color.secondary)
-                    .frame(width: 36, height: 44)
             }
-
-            VStack(alignment: .leading, spacing: 0) {
-                Text("P\(state.playingPattern + 1)")
-                    .font(.system(.headline, design: .monospaced))
-                Text(state.currentStep >= 0 ? "pas \(state.currentStep + 1)" : "arrêt")
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
+            TransportReadout()
             Spacer()
-
             Button {
                 showSettings = true
             } label: {
                 VStack(alignment: .trailing, spacing: 0) {
-                    Text(String(format: "%.1f", state.project.tempo))
-                        .font(.system(.headline, design: .monospaced))
-                    Text("BPM")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    Text(String(format: "%.1f", state.project.tempo)).font(Theme.mono(17, .semibold))
+                    Text(state.project.transpose == 0 ? "bpm" : String(format: "bpm · %+.0f st", state.project.transpose))
+                        .font(Theme.mono(9)).foregroundStyle(Theme.dim)
                 }
+                .foregroundStyle(Theme.text)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(.primary)
-
-            PeakMeter(level: state.peak)
-                .frame(width: 8, height: 36)
+            .buttonStyle(.plain)
+            PeakMeter()
+                .frame(width: 6, height: 34)
         }
+    }
+
+    private func roundButton(icon: String, on: Bool, onColor: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(on ? Color.black : Theme.text)
+                .background(on ? (onColor ?? state.accent.color) : Theme.surface, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Pattern et pas en cours : seule partie de la barre qui change pendant la lecture.
+struct TransportReadout: View {
+    @EnvironmentObject private var live: LiveState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("p\(live.playingPattern + 1)").font(Theme.mono(15, .semibold)).foregroundStyle(Theme.text)
+            Text(live.currentStep >= 0 ? String(format: "%02d", live.currentStep + 1) : "--")
+                .font(Theme.mono(10)).foregroundStyle(Theme.dim)
+        }
+        .frame(width: 34, alignment: .leading)
     }
 }
 
 struct PeakMeter: View {
-    let level: Float
+    @EnvironmentObject private var live: LiveState
+    @EnvironmentObject private var state: AppState
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottom) {
-                Capsule().fill(Color(white: 0.15))
+                Capsule().fill(Theme.raised)
                 Capsule()
-                    .fill(level > 0.95 ? Color.red : (level > 0.7 ? Color.yellow : Color.green))
-                    .frame(height: geo.size.height * CGFloat(min(1, max(0, level))))
+                    .fill(live.peak > 0.95 ? Color.red : state.accent.color)
+                    .frame(height: geo.size.height * CGFloat(min(1, max(0, live.peak))))
             }
         }
     }

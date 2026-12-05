@@ -2,19 +2,32 @@ import Foundation
 import SwiftUI
 
 enum PadMode: String, CaseIterable, Identifiable {
-    case play = "Jouer"
-    case steps = "Pas"
-    case keys = "Clavier"
-    case fx = "FX"
-    case mix = "Mix"
-    case patterns = "Pat."
+    case sounds = "sons"
+    case play = "jouer"
+    case steps = "pas"
+    case fx = "fx"
+    case mix = "mix"
+    case patterns = "pat"
     var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .sounds: return "square.grid.2x2"
+        case .play: return "pianokeys"
+        case .steps: return "circle.grid.3x3"
+        case .fx: return "sparkles"
+        case .mix: return "slider.vertical.3"
+        case .patterns: return "square.stack"
+        }
+    }
 }
 
-let fxNames = ["Loop 16", "Loop 12", "Loop short", "Loop shorter",
-               "Unison", "Unison low", "Octave +", "Octave −",
-               "Stutter 4", "Stutter 3", "Reverse", "Filtre LP",
-               "Filtre HP", "Disto", "Reverb", "Bitcrush"]
+let fxNames = ["loop 16", "loop 12", "loop short", "loop shorter",
+               "unison", "unison low", "octave +", "octave −",
+               "stutter 4", "stutter 3", "reverse", "filtre lp",
+               "filtre hp", "disto", "reverb", "bitcrush"]
+
+let bankNames = ["A", "B", "C", "D"]
 
 private struct SampleInfo {
     let id: Int32
@@ -22,14 +35,28 @@ private struct SampleInfo {
     let peaks: [Float]
 }
 
+/// Valeurs qui changent 30 fois par seconde. Elles sont isolées ici pour que
+/// seules les petites vues qui les affichent se redessinent : le reste de
+/// l'écran (boutons, menus) n'est plus perturbé pendant la lecture.
+final class LiveState: ObservableObject {
+    @Published var currentStep = -1
+    @Published var playingPattern = 0
+    @Published var activeMask: UInt32 = 0
+    @Published var peak: Float = 0
+    @Published var stepsTick = 0
+    @Published var scopeMin = [Float](repeating: 0, count: 128)
+    @Published var scopeMax = [Float](repeating: 0, count: 128)
+}
+
 /// État de l'appli, côté interface. Toutes les méthodes s'appellent sur le thread principal.
 final class AppState: ObservableObject {
     let audio = AudioEngine()
+    let live = LiveState()
 
     @Published var project = Project()
     @Published var bank = 0
     @Published var selectedPad = 0          // 0..63
-    @Published var mode: PadMode = .play
+    @Published var mode: PadMode = .sounds
     @Published var pattern = 0              // pattern affiché et édité
     @Published var page = 0                 // page de 16 pas
     @Published var isPlaying = false
@@ -37,10 +64,6 @@ final class AppState: ObservableObject {
     @Published var metronome = false
     @Published var samplingArmed = false
     @Published var recordingPad: Int?
-    @Published var currentStep = -1
-    @Published var playingPattern = 0
-    @Published var activePads: UInt32 = 0
-    @Published var peak: Float = 0
     @Published var stepsVersion = 0
     @Published var message: String?
     @Published var soloMode = false
@@ -48,11 +71,20 @@ final class AppState: ObservableObject {
     @Published var velocityByPosition = false
     @Published var trimThresholdDb: Float = -50
     @Published var normalizeRecordings = true
+    @Published var accent: Accent = Accent(rawValue: UserDefaults.standard.string(forKey: "accent") ?? "") ?? .lime {
+        didSet { UserDefaults.standard.set(accent.rawValue, forKey: "accent") }
+    }
+
+    /// Dernière note (mélodique) ou slice (batterie) jouée par pad, utilisée en mode Pas.
+    private(set) var lastVariation = [Int](repeating: 0, count: Layout.pads)
 
     private var samples: [String: SampleInfo] = [:]
     private var timer: Timer?
     private var dirty = false
     private var lastChange = Date()
+    private var scopeVersion: UInt32 = 0
+    private var scopeMinBuf = [Float](repeating: 0, count: 128)
+    private var scopeMaxBuf = [Float](repeating: 0, count: 128)
 
     private let fm = FileManager.default
     private var projectDir: URL {
@@ -77,14 +109,27 @@ final class AppState: ObservableObject {
 
     private func tick() {
         let step = Int(sc_get_step(core))
-        if step != currentStep { currentStep = step }
+        if step != live.currentStep { live.currentStep = step }
         let pat = Int(sc_get_pattern(core))
-        if pat != playingPattern { playingPattern = pat }
+        if pat != live.playingPattern { live.playingPattern = pat }
         let mask = UInt32(sc_active_pads(core, Int32(bank)))
-        if mask != activePads { activePads = mask }
-        let p = sc_read_peak(core)
-        peak = max(p, peak * 0.85)
-        if liveRecord && isPlaying { stepsVersion &+= 1 }  // les pas changent pendant l'enregistrement live
+        if mask != live.activeMask { live.activeMask = mask }
+        let p = max(sc_read_peak(core), live.peak * 0.85)
+        let shown = p < 0.002 ? 0 : p
+        if abs(shown - live.peak) > 0.01 || (shown == 0 && live.peak != 0) { live.peak = shown }
+        if liveRecord && isPlaying { live.stepsTick &+= 1 }
+        if mode == .mix {
+            let v = scopeMinBuf.withUnsafeMutableBufferPointer { mn in
+                scopeMaxBuf.withUnsafeMutableBufferPointer { mx in
+                    sc_read_scope(core, mn.baseAddress, mx.baseAddress, Int32(128))
+                }
+            }
+            if v != scopeVersion {
+                scopeVersion = v
+                live.scopeMin = scopeMinBuf
+                live.scopeMax = scopeMaxBuf
+            }
+        }
         sc_collect_garbage(core)
         if dirty && Date().timeIntervalSince(lastChange) > 3 { save() }
     }
@@ -100,23 +145,48 @@ final class AppState: ObservableObject {
 
     func hasSample(_ pad: Int) -> Bool { project.pads[pad].sampleFile != nil }
 
+    func padLabel(_ pad: Int) -> String {
+        "\(bankNames[pad / Layout.padsPerBank])\(pad % Layout.padsPerBank + 1)"
+    }
+
+    var selected: PadConfig { project.pads[selectedPad] }
+
+    func setMode(_ newMode: PadMode) {
+        if mode == .fx { releaseAllFx() }
+        mode = newMode
+    }
+
+    func setBank(_ b: Int) {
+        bank = b
+    }
+
     func padDown(_ index: Int, velocity: Float) {
-        let pad = padIndex(index)
+        let vel = velocityByPosition ? velocity : 1
         switch mode {
-        case .play:
+        case .sounds:
+            let pad = padIndex(index)
             selectedPad = pad
             if samplingArmed {
                 beginSampling(pad: pad)
             } else {
-                sc_trigger(core, Int32(pad), velocity, 0)
+                sc_trigger(core, Int32(pad), vel, 0, -1)
+            }
+        case .play:
+            let pad = selectedPad
+            if project.pads[pad].kind == .drum {
+                sc_trigger(core, Int32(pad), vel, 0, Int32(index))
+                lastVariation[pad] = index
+            } else {
+                let semis = keySemitones(index)
+                sc_trigger(core, Int32(pad), vel, Float(semis), -1)
+                lastVariation[pad] = semis
             }
         case .steps:
             toggleStep(page * Layout.padsPerBank + index)
-        case .keys:
-            sc_trigger(core, Int32(selectedPad), velocity, Float(keySemitones(index)))
         case .fx:
             sc_set_fx(core, Int32(index), 1)
         case .mix:
+            let pad = padIndex(index)
             if soloMode { project.pads[pad].soloed.toggle() } else { project.pads[pad].muted.toggle() }
             applyMix(pad)
             markDirty()
@@ -137,12 +207,11 @@ final class AppState: ObservableObject {
     func padUp(_ index: Int) {
         switch mode {
         case .fx: sc_set_fx(core, Int32(index), 0)
-        case .play: if recordingPad != nil { endSampling() }
+        case .sounds: if recordingPad != nil { endSampling() }
         default: break
         }
     }
 
-    /// Relâche tous les effets (au changement de mode).
     func releaseAllFx() {
         for fx in 0..<16 { sc_set_fx(core, Int32(fx), 0) }
     }
@@ -152,13 +221,16 @@ final class AppState: ObservableObject {
         return project.scaleRoot + (index / iv.count) * 12 + iv[index % iv.count]
     }
 
-    func keyLabel(_ index: Int) -> String {
-        let s = keySemitones(index)
-        return "\(noteNames[((s % 12) + 12) % 12])\(s / 12 + 3)"
+    func noteLabel(_ semis: Int) -> String {
+        "\(noteNames[((semis % 12) + 12) % 12].lowercased())\(Int(floor(Double(semis) / 12)) + 3)"
     }
 
     func preview(_ pad: Int) {
-        sc_trigger(core, Int32(pad), 1, 0)
+        sc_trigger(core, Int32(pad), 1, 0, -1)
+    }
+
+    func previewSlice(_ pad: Int, _ slice: Int) {
+        sc_trigger(core, Int32(pad), 1, 0, Int32(slice))
     }
 
     // MARK: - Paramètres envoyés au moteur
@@ -167,6 +239,10 @@ final class AppState: ObservableObject {
         let cfg = project.pads[pad]
         let id = cfg.sampleFile.flatMap { samples[$0]?.id } ?? -1
         sc_set_pad_sample(core, Int32(pad), id)
+        sc_set_pad_kind(core, Int32(pad), cfg.kind == .drum ? 1 : 0)
+        cfg.slices.withUnsafeBufferPointer {
+            sc_set_pad_slices(core, Int32(pad), $0.baseAddress, Int32($0.count))
+        }
         applyParams(pad)
         applyMix(pad)
     }
@@ -177,9 +253,59 @@ final class AppState: ObservableObject {
             (.gain, c.gain), (.pan, c.pan), (.pitch, c.pitch), (.start, c.start), (.end, c.end),
             (.attack, c.attack), (.release, c.release), (.filter, c.filter), (.reso, c.reso),
             (.reverse, c.reverse ? 1 : 0), (.reverb, c.reverb),
+            (.delay, c.delay), (.driveType, Float(c.driveType)), (.drive, c.drive), (.driveTone, c.driveTone),
+            (.driveMix, c.driveMix), (.lofiBits, c.lofiBits),
+            (.lofiRate, c.lofiRate >= 47_900 ? 192_000 : c.lofiRate),
+            (.scDepth, c.scDepth), (.scLength, c.scLength), (.scCurve, c.scCurve), (.scMask, Float(c.scMask)),
         ]
         for (param, value) in values { sc_set_pad_param(core, Int32(pad), param.rawValue, value) }
         markDirty()
+    }
+
+    func applyGlobals() {
+        let p = project
+        let values: [(GlobalParam, Float)] = [
+            (.reverbDecay, p.reverbDecay), (.reverbDamp, p.reverbDamp), (.delaySteps, p.delaySteps),
+            (.delayFeedback, p.delayFeedback), (.delayTone, p.delayTone), (.delayPingPong, p.delayPingPong ? 1 : 0),
+        ]
+        for (param, value) in values { sc_set_global(core, param.rawValue, value) }
+        markDirty()
+    }
+
+    func applyPreset(_ preset: DrivePreset, pad: Int) {
+        project.pads[pad].driveType = preset.type.rawValue
+        project.pads[pad].drive = preset.drive
+        project.pads[pad].driveTone = preset.tone
+        project.pads[pad].driveMix = preset.mix
+        applyParams(pad)
+    }
+
+    /// Copie les effets d'insert d'un pad vers tous les pads de sa banque.
+    func copyFxToBank(from pad: Int) {
+        let src = project.pads[pad]
+        let first = (pad / Layout.padsPerBank) * Layout.padsPerBank
+        for p in first..<(first + Layout.padsPerBank) where p != pad {
+            project.pads[p].delay = src.delay
+            project.pads[p].reverb = src.reverb
+            project.pads[p].driveType = src.driveType
+            project.pads[p].drive = src.drive
+            project.pads[p].driveTone = src.driveTone
+            project.pads[p].driveMix = src.driveMix
+            project.pads[p].lofiBits = src.lofiBits
+            project.pads[p].lofiRate = src.lofiRate
+            project.pads[p].scDepth = src.scDepth
+            project.pads[p].scLength = src.scLength
+            project.pads[p].scCurve = src.scCurve
+            project.pads[p].scMask = src.scMask
+            applyParams(p)
+        }
+        message = "effets copiés sur la banque \(bankNames[pad / Layout.padsPerBank])"
+    }
+
+    func sidechainCurve(depth: Float, curve: Float, points: Int = 64) -> [Float] {
+        var out = [Float](repeating: 1, count: points)
+        out.withUnsafeMutableBufferPointer { sc_sidechain_curve(depth, curve, $0.baseAddress, Int32(points)) }
+        return out
     }
 
     func applyMix(_ pad: Int) {
@@ -194,6 +320,12 @@ final class AppState: ObservableObject {
             applyMix(pad)
         }
         markDirty()
+    }
+
+    func setKind(_ kind: PadKind, pad: Int) {
+        project.pads[pad].kind = kind
+        if kind == .drum && project.pads[pad].slices.isEmpty { rechop(pad: pad, method: .transients(0.5)) }
+        apply(pad)
     }
 
     // MARK: - Transport
@@ -226,6 +358,12 @@ final class AppState: ObservableObject {
         markDirty()
     }
 
+    func setTranspose(_ semis: Float) {
+        project.transpose = semis.rounded()
+        sc_set_global_pitch(core, project.transpose)
+        markDirty()
+    }
+
     func applyChain() {
         let chain = project.chain.map { Int32($0) }
         chain.withUnsafeBufferPointer { sc_set_chain(core, $0.baseAddress, Int32($0.count)) }
@@ -243,10 +381,16 @@ final class AppState: ObservableObject {
         sc_get_step_velocity(core, Int32(pattern), Int32(pad), Int32(step))
     }
 
+    func stepNote(pad: Int, step: Int) -> Int {
+        Int(sc_get_step_semitones(core, Int32(pattern), Int32(pad), Int32(step)))
+    }
+
+    /// Allume un pas avec la dernière note ou slice jouée en mode Jouer.
     func toggleStep(_ step: Int) {
         guard step < patternLength else { return }
         let on = stepVelocity(pad: selectedPad, step: step) > 0
-        sc_set_step(core, Int32(pattern), Int32(selectedPad), Int32(step), on ? 0 : 1, 0)
+        sc_set_step(core, Int32(pattern), Int32(selectedPad), Int32(step), on ? 0 : 1,
+                    Float(lastVariation[selectedPad]))
         stepsVersion &+= 1
         markDirty()
     }
@@ -274,11 +418,10 @@ final class AppState: ObservableObject {
 
     func copyPattern(to target: Int) {
         sc_copy_pattern(core, Int32(pattern), Int32(target))
-        message = "Pattern \(pattern + 1) copié vers \(target + 1)"
+        message = "pattern \(pattern + 1) copié vers \(target + 1)"
         markDirty()
     }
 
-    /// Pistes de la banque qui ont au moins un pas dans le pattern affiché.
     func trackHasSteps(_ pad: Int) -> Bool {
         let len = patternLength
         for s in 0..<len where stepVelocity(pad: pad, step: s) > 0 { return true }
@@ -292,13 +435,14 @@ final class AppState: ObservableObject {
             samplingArmed = false
             return
         }
+        setMode(.sounds)
         if audio.hasRecordPermission {
             samplingArmed = true
         } else {
             audio.requestRecordPermission { [weak self] granted in
                 self?.samplingArmed = granted
                 if !granted {
-                    self?.message = "Accès au micro refusé : Réglages > Confidentialité > Micro > Sampler"
+                    self?.message = "accès au micro refusé : Réglages > Confidentialité > Micro > Sampler"
                 }
             }
         }
@@ -308,7 +452,7 @@ final class AppState: ObservableObject {
         if audio.startRecording() {
             recordingPad = pad
         } else {
-            message = "Pas d'entrée audio disponible"
+            message = "pas d'entrée audio disponible"
         }
     }
 
@@ -320,25 +464,29 @@ final class AppState: ObservableObject {
             data = try SampleIO.resample(data, to: audio.sampleRate)
             data = SampleIO.trimLeadingSilence(data, thresholdDb: trimThresholdDb)
             guard Double(data.frames) > 0.05 * audio.sampleRate else {
-                message = "Enregistrement trop court"
+                message = "enregistrement trop court"
                 return
             }
             if normalizeRecordings { data = SampleIO.normalize(data) }
-            let name = "REC \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium))"
+            let name = "rec \(padLabel(pad).lowercased())"
             try storeAndAssign(data, name: name, pad: pad)
             Log.write("Sample enregistré sur le pad \(pad) : \(data.frames) frames depuis \(audio.inputName)")
         } catch {
-            message = "Échec de l'enregistrement : \(error.localizedDescription)"
+            message = "échec de l'enregistrement : \(error.localizedDescription)"
             Log.write(message ?? "")
         }
     }
 
     /// Écrit l'audio dans le dossier du projet et l'assigne à un pad.
+    /// Un pad batterie est découpé automatiquement aux attaques.
     private func storeAndAssign(_ data: AudioData, name: String, pad: Int) throws {
         let file = UUID().uuidString + ".caf"
         try SampleIO.write(data, to: samplesDir.appendingPathComponent(file))
         loadIntoEngine(file: file, data: data)
-        project.pads[pad] = PadConfig(sampleFile: file, name: name)
+        let kind = project.pads[pad].kind
+        var cfg = PadConfig(sampleFile: file, name: name, kind: kind)
+        if kind == .drum { cfg.slices = Self.transientSlices(data.mono, sampleRate: data.sampleRate, from: 0, to: data.frames, total: data.frames, sensitivity: 0.5) }
+        project.pads[pad] = cfg
         apply(pad)
         releaseUnusedSamples()
         save()
@@ -354,7 +502,7 @@ final class AppState: ObservableObject {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let data = try SampleIO.load(url: url, targetRate: audio.sampleRate)
-                try storeAndAssign(data, name: url.deletingPathExtension().lastPathComponent, pad: pad)
+                try storeAndAssign(data, name: url.deletingPathExtension().lastPathComponent.lowercased(), pad: pad)
                 imported += 1
                 pad += 1
                 if pad % Layout.padsPerBank == 0 { break }  // on reste dans la banque
@@ -376,7 +524,7 @@ final class AppState: ObservableObject {
         } else {
             let used = Set(samples.values.map { $0.id })
             guard let free = (0..<Int32(256)).first(where: { !used.contains($0) }) else {
-                message = "Trop de samples chargés (256 max)"
+                message = "trop de samples chargés (256 max)"
                 return false
             }
             id = free
@@ -416,7 +564,7 @@ final class AppState: ObservableObject {
     }
 
     func clearPad(_ pad: Int) {
-        project.pads[pad] = PadConfig()
+        project.pads[pad] = PadConfig(kind: project.pads[pad].kind)
         apply(pad)
         releaseUnusedSamples()
         markDirty()
@@ -426,56 +574,50 @@ final class AppState: ObservableObject {
         guard let file = project.pads[pad].sampleFile else { return }
         do {
             let data = try SampleIO.load(url: samplesDir.appendingPathComponent(file), targetRate: audio.sampleRate)
-            let name = project.pads[pad].name
             var cfg = project.pads[pad]
-            try storeAndAssign(SampleIO.normalize(data), name: name, pad: pad)
+            try storeAndAssign(SampleIO.normalize(data), name: cfg.name, pad: pad)
             cfg.sampleFile = project.pads[pad].sampleFile
             project.pads[pad] = cfg
             apply(pad)
         } catch {
-            message = "Normalisation impossible : \(error.localizedDescription)"
+            message = "normalisation impossible : \(error.localizedDescription)"
         }
     }
 
-    // MARK: - Découpe en slices
+    // MARK: - Découpe (pads batterie)
 
-    /// Découpe la zone du pad en slices, envoyées sur les pads de la banque courante.
-    func slice(pad: Int, byTransients: Bool, sensitivity: Float = 0.5) {
+    enum ChopMethod {
+        case transients(Float)
+        case equal(Int)
+    }
+
+    private static func transientSlices(_ mono: [Float], sampleRate: Double, from: Int, to: Int,
+                                        total: Int, sensitivity: Float) -> [Float] {
+        guard to - from > 1000, total > 1 else { return [0] }
+        let region = Array(mono[from..<min(to, mono.count)])
+        var out = [Int32](repeating: 0, count: 16)
+        let count = Int(sc_detect_onsets(region, Int32(region.count), sampleRate, &out, 16, sensitivity))
+        return out.prefix(max(1, count)).map { Float(from + Int($0)) / Float(total - 1) }
+    }
+
+    /// Redécoupe la zone du pad en slices (le fichier d'origine n'est pas modifié).
+    func rechop(pad: Int, method: ChopMethod) {
         guard let file = project.pads[pad].sampleFile, let info = samples[file] else { return }
-        let source = project.pads[pad]
+        let cfg = project.pads[pad]
         let total = info.frames
-        let startF = Int(min(source.start, source.end) * Float(total - 1))
-        let endF = Int(max(source.start, source.end) * Float(total - 1))
-        guard endF - startF > 1000 else { return }
-
-        var bounds: [Int] = []
-        if byTransients {
+        let startF = Int(min(cfg.start, cfg.end) * Float(total - 1))
+        let endF = Int(max(cfg.start, cfg.end) * Float(total - 1))
+        switch method {
+        case .equal(let n):
+            project.pads[pad].slices = (0..<n).map { Float(startF + (endF - startF) * $0 / n) / Float(total - 1) }
+        case .transients(let sensitivity):
             guard let data = try? SampleIO.load(url: samplesDir.appendingPathComponent(file),
                                                 targetRate: audio.sampleRate) else { return }
-            let mono = Array(data.mono[startF..<min(endF, data.frames)])
-            var out = [Int32](repeating: 0, count: 16)
-            let count = Int(sc_detect_onsets(mono, Int32(mono.count), audio.sampleRate, &out, 16, sensitivity))
-            bounds = out.prefix(count).map { startF + Int($0) }
-        } else {
-            let n = 16
-            bounds = (0..<n).map { startF + (endF - startF) * $0 / n }
+            project.pads[pad].slices = Self.transientSlices(data.mono, sampleRate: data.sampleRate, from: startF,
+                                                            to: endF, total: total, sensitivity: sensitivity)
         }
-        bounds.append(endF)
-
-        let firstPad = bank * Layout.padsPerBank
-        for i in 0..<(bounds.count - 1) {
-            var cfg = source
-            cfg.start = Float(bounds[i]) / Float(total - 1)
-            cfg.end = Float(bounds[i + 1]) / Float(total - 1)
-            cfg.name = "\(source.name.prefix(10)) \(i + 1)"
-            cfg.muted = false
-            cfg.soloed = false
-            project.pads[firstPad + i] = cfg
-            apply(firstPad + i)
-        }
-        message = "\(bounds.count - 1) slices sur la banque \(["A", "B", "C", "D"][bank])"
-        releaseUnusedSamples()
-        markDirty()
+        apply(pad)
+        message = "\(project.pads[pad].slices.count) slices"
     }
 
     // MARK: - Sauvegarde
@@ -519,7 +661,7 @@ final class AppState: ObservableObject {
             do {
                 project = try JSONDecoder().decode(Project.self, from: data)
             } catch {
-                Log.write("Projet illisible, sauvegardé à part : \(error.localizedDescription)")
+                Log.write("Projet illisible, mis de côté : \(error.localizedDescription)")
                 try? fm.moveItem(at: projectURL, to: projectDir.appendingPathComponent("projet-illisible-\(Int(Date().timeIntervalSince1970)).json"))
                 project = Project()
             }
@@ -535,6 +677,8 @@ final class AppState: ObservableObject {
         project.steps = []
         sc_set_tempo(core, project.tempo)
         sc_set_swing(core, project.swing)
+        sc_set_global_pitch(core, project.transpose)
+        applyGlobals()
         applyChain()
         dirty = false
     }
@@ -551,6 +695,8 @@ final class AppState: ObservableObject {
         releaseUnusedSamples()
         sc_set_tempo(core, project.tempo)
         sc_set_swing(core, project.swing)
+        sc_set_global_pitch(core, 0)
+        applyGlobals()
         applyChain()
         pattern = 0
         sc_set_pattern(core, 0)

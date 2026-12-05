@@ -8,7 +8,9 @@ struct SamplerApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(state)
+                .environmentObject(state.live)
                 .preferredColorScheme(.dark)
+                .tint(state.accent.color)
         }
     }
 }

@@ -7,32 +7,29 @@ struct BottomBarView: View {
     @Binding var showSettings: Bool
 
     var body: some View {
-        HStack {
-            barButton(icon: "mic.circle.fill", title: state.samplingArmed ? "REC armé" : "Sampler",
-                      tint: state.samplingArmed ? .red : .secondary) {
+        HStack(spacing: 6) {
+            barButton(icon: "mic.fill", title: state.samplingArmed ? "rec armé" : "sampler",
+                      on: state.samplingArmed, onColor: .red) {
                 state.armSampling(!state.samplingArmed)
-                if state.mode != .play { state.mode = .play }
             }
-            barButton(icon: "square.and.arrow.down", title: "Importer", tint: .secondary) {
-                showImporter = true
-            }
-            barButton(icon: "slider.horizontal.3", title: "Éditer", tint: .secondary) {
-                showEditor = true
-            }
-            barButton(icon: "gearshape", title: "Réglages", tint: .secondary) {
-                showSettings = true
-            }
+            barButton(icon: "square.and.arrow.down", title: "importer") { showImporter = true }
+            barButton(icon: "waveform", title: "éditer") { showEditor = true }
+            barButton(icon: "gearshape", title: "réglages") { showSettings = true }
         }
     }
 
-    private func barButton(icon: String, title: String, tint: Color, action: @escaping () -> Void) -> some View {
+    private func barButton(icon: String, title: String, on: Bool = false, onColor: Color = .white,
+                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.title3)
-                Text(title).font(.caption2)
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 15, weight: .medium))
+                Text(title).font(Theme.mono(10))
             }
-            .foregroundStyle(tint)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .foregroundStyle(on ? Color.black : Theme.dim)
+            .background(on ? onColor : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }

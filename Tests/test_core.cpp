@@ -21,9 +21,9 @@ int main(){
   std::vector<float> ol(256),orr(256);
   auto run=[&](int blocks, double& peak, bool& bad){ for(int b=0;b<blocks;b++){ sc_render(c,ol.data(),orr.data(),256); for(int i=0;i<256;i++){ if(!std::isfinite(ol[i])||!std::isfinite(orr[i])) bad=true; peak=std::max(peak,(double)std::max(fabs(ol[i]),fabs(orr[i]))); } sc_collect_garbage(c);} };
   double peak=0; bool bad=false;
-  sc_trigger(c,0,1,0); run(10,peak,bad); CHECK(peak>0.3,"le pad 0 sonne");
+  sc_trigger(c,0,1,0,-1); run(10,peak,bad); CHECK(peak>0.3,"le pad 0 sonne");
   // live pads with all params
-  peak=0; for(int p=0;p<6;p++) sc_trigger(c,p,1,0); run(200,peak,bad);
+  peak=0; for(int p=0;p<6;p++) sc_trigger(c,p,1,0,-1); run(200,peak,bad);
   CHECK(!bad,"pas de NaN"); CHECK(peak<=0.98,"limiteur : crête <= -0,2 dBFS");
   // sequencer: 4 on the floor on pad 0
   for(int s=0;s<16;s+=4) sc_set_step(c,0,0,s,1,0);
@@ -34,7 +34,7 @@ int main(){
   CHECK(changes>=20 && changes<=23,"le séquenceur avance au bon tempo");
   int seen=0; for(int i=0;i<16;i++) if(stepsSeen[i]) seen++; CHECK(seen==16,"les 16 pas sont parcourus");
   // live record: trigger pad 7 while recording
-  sc_set_recording(c,1); sc_trigger(c,7,0.8f,3); sc_render(c,ol.data(),orr.data(),256); sc_set_recording(c,0);
+  sc_set_recording(c,1); sc_trigger(c,7,0.8f,3,-1); sc_render(c,ol.data(),orr.data(),256); sc_set_recording(c,0);
   int rec=0; for(int s=0;s<16;s++) if(sc_get_step_velocity(c,0,7,s)>0){rec++; CHECK(fabs(sc_get_step_semitones(c,0,7,s)-3)<0.01,"note enregistrée");}
   CHECK(rec==1,"enregistrement live quantifié sur un pas");
   // each fx
@@ -52,11 +52,11 @@ int main(){
   CHECK(peak<0.05,"mute coupe la piste (reste : reverb)");
   sc_set_mute(c,0,0);
   // replace sample while playing -> no crash
-  for(int k=0;k<50;k++){ sc_load_sample(c,0,L.data(),R.data(),n); sc_trigger(c,0,1,0); run(2,peak,bad);} CHECK(!bad,"remplacement de sample en cours de lecture");
+  for(int k=0;k<50;k++){ sc_load_sample(c,0,L.data(),R.data(),n); sc_trigger(c,0,1,0,-1); run(2,peak,bad);} CHECK(!bad,"remplacement de sample en cours de lecture");
   sc_unload_sample(c,0); run(5,peak,bad); CHECK(!bad,"déchargement");
   // perf: 32 voices + all fx
   sc_load_sample(c,0,L.data(),R.data(),n);
-  for(int p=0;p<32;p++){ sc_set_pad_param(c,p,SC_P_FILTER,-0.3f); sc_trigger(c,p,1,0);} for(int fx: {0,4,11,13,14}) sc_set_fx(c,fx,1);
+  for(int p=0;p<32;p++){ sc_set_pad_param(c,p,SC_P_FILTER,-0.3f); sc_trigger(c,p,1,0,-1);} for(int fx: {0,4,11,13,14}) sc_set_fx(c,fx,1);
   auto t0=std::chrono::steady_clock::now(); for(int b=0;b<1875;b++) sc_render(c,ol.data(),orr.data(),256); auto t1=std::chrono::steady_clock::now();
   double ms=std::chrono::duration<double,std::milli>(t1-t0).count(); printf("10 s d'audio rendus en %.1f ms (%.1f %% CPU)\n",ms,ms/100);
   // onsets
@@ -64,6 +64,49 @@ int main(){
   int on[32]; int cnt=sc_detect_onsets(mono.data(),48000,48000,on,32,0.5f);
   printf("attaques:"); for(int i=0;i<cnt;i++) printf(" %d",on[i]); printf("\n");
   CHECK(cnt==5,"détection de 4 attaques (+ début)");
+  // slices (pad batterie) : chaque slice joue sa zone
+  for(int fx=0;fx<16;fx++) sc_set_fx(c,fx,0);
+  sc_set_playing(c,0); for(int p=0;p<64;p++){ sc_set_pad_param(c,p,SC_P_FILTER,0);} run(400,peak,bad);
+  float st[2]={0.0f,0.5f}; sc_set_pad_kind(c,9,1); sc_set_pad_slices(c,9,st,2); sc_set_pad_sample(c,9,0);
+  peak=0; sc_trigger(c,9,1,0,1); run(30,peak,bad);
+  double peakSlice=peak; CHECK(peakSlice>0.05 && peakSlice<0.6,"slice 2 = seconde moitié (bruit, plus faible)");
+  // pitch global : un sample transposé de +12 finit deux fois plus vite
+  sc_set_global_pitch(c,12); int alive=0; sc_trigger(c,0,1,0,-1);
+  for(int b=0;b<200;b++){ sc_render(c,ol.data(),orr.data(),256); if(sc_active_pads(c,0)&1) alive++; }
+  sc_set_global_pitch(c,0); printf("blocs actifs avec +12 : %d (attendu ~47)\n",alive);
+  CHECK(alive>40 && alive<55,"pitch global +12");
+  // oscilloscope
+  float mn[128],mx[128]; unsigned v1=sc_read_scope(c,mn,mx,128); sc_trigger(c,0,1,0,-1); run(40,peak,bad); unsigned v2=sc_read_scope(c,mn,mx,128);
+  float amp=0; for(int i=0;i<128;i++) amp=std::max(amp,mx[i]-mn[i]);
+  CHECK(v2!=v1 && amp>0.1,"oscilloscope mis à jour");
+  // enregistrement live d'une slice sur pad batterie
+  sc_set_playing(c,1); sc_set_recording(c,1); sc_trigger(c,9,1,0,1); sc_render(c,ol.data(),orr.data(),256); sc_set_recording(c,0);
+  int pat=sc_get_pattern(c); int found=-1; for(int s=0;s<64;s++) if(sc_get_step_velocity(c,pat,9,s)>0) found=(int)sc_get_step_semitones(c,pat,9,s);
+  CHECK(found==1,"pas batterie mémorise la slice");
+  // --- lot 2 : effets par pad
+  sc_set_playing(c,0); run(300,peak,bad);
+  for(int t=1;t<=5;t++){ sc_set_pad_param(c,0,SC_P_DRIVE_TYPE,t); sc_set_pad_param(c,0,SC_P_DRIVE,1);
+    peak=0; bad=false; sc_trigger(c,0,1,0,-1); run(60,peak,bad); char m[64]; snprintf(m,64,"saturation type %d stable (crête %.2f)",t,peak); CHECK(!bad&&peak>0.1&&peak<=1.0,m); run(100,peak,bad);}
+  sc_set_pad_param(c,0,SC_P_DRIVE_TYPE,0);
+  sc_set_pad_param(c,0,SC_P_LOFI_BITS,4); sc_set_pad_param(c,0,SC_P_LOFI_RATE,4000); peak=0; bad=false; sc_trigger(c,0,1,0,-1); run(60,peak,bad);
+  CHECK(!bad&&peak>0.1,"lofi"); sc_set_pad_param(c,0,SC_P_LOFI_BITS,24); sc_set_pad_param(c,0,SC_P_LOFI_RATE,192000); run(100,peak,bad);
+  // delay : un son court doit laisser des échos
+  sc_set_pad_param(c,0,SC_P_DELAY,1); sc_set_global(c,SC_G_DELAY_FEEDBACK,0.5f); sc_set_pad_param(c,0,SC_P_END,0.05f);
+  sc_trigger(c,0,1,0,-1); run(20,peak,bad); run(30,peak,bad); peak=0; run(60,peak,bad);
+  CHECK(peak>0.02,"échos du delay"); sc_set_pad_param(c,0,SC_P_DELAY,0); sc_set_pad_param(c,0,SC_P_END,1); run(800,peak,bad);
+  // sidechain : pad 6 tenu (sample long en boucle de déclenchements), duck sur le pas 1
+  std::vector<float> tone(96000); for(int i=0;i<96000;i++) tone[i]=0.5f*sinf(2*M_PI*220*i/48000.0f);
+  sc_load_sample(c,1,tone.data(),tone.data(),96000); sc_set_pad_sample(c,6,1);
+  for(int p=0;p<64;p++) for(int st=0;st<64;st++) sc_set_step(c,sc_get_pattern(c),p,st,0,0);
+  sc_set_pad_param(c,6,SC_P_SC_DEPTH,1); sc_set_pad_param(c,6,SC_P_SC_LENGTH,2); sc_set_pad_param(c,6,SC_P_SC_MASK,1);
+  sc_set_tempo(c,120); sc_trigger(c,6,1,0,-1); sc_set_playing(c,1);
+  // pas = 6000 samples ; au début du pas 1 le gain doit tomber puis remonter
+  std::vector<float> screc; for(int b=0;b<60;b++){ sc_render(c,ol.data(),orr.data(),256); screc.insert(screc.end(),ol.begin(),ol.end()); }
+  auto rms=[&](int a,int n){ double e=0; for(int i=a;i<a+n;i++) e+=screc[i]*screc[i]; return sqrt(e/n); };
+  double early=rms(200,600), late=rms(9000,1000); printf("sidechain : rms début %.3f, plus tard %.3f\n",early,late);
+  CHECK(early<late*0.5,"sidechain baisse le niveau au début du pas");
+  float curve[8]; sc_sidechain_curve(1,0.5f,curve,8); CHECK(curve[1]<0.3f && curve[7]>curve[1],"courbe du sidechain");
+  sc_set_playing(c,0);
   sc_destroy(c);
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

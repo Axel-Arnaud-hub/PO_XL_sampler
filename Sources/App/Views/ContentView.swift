@@ -9,33 +9,19 @@ struct ContentView: View {
     @State private var showImporter = false
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 14) {
             TopBarView(showSettings: $showSettings)
-            Picker("Mode", selection: $state.mode) {
-                ForEach(PadMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            Picker("Banque", selection: $state.bank) {
-                ForEach(0..<Layout.banks, id: \.self) { b in
-                    Text("Banque \(["A", "B", "C", "D"][b])").tag(b)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            ModeToolbarView()
-                .frame(minHeight: 44)
-
+            ModeTabs()
+            ContextBarView()
+                .frame(height: 92, alignment: .top)
             Spacer(minLength: 0)
-            PadGridView()
+            PadGridContainer()
             Spacer(minLength: 0)
-
             BottomBarView(showEditor: $showEditor, showImporter: $showImporter, showSettings: $showSettings)
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
+        .background(Theme.background.ignoresSafeArea())
         .sheet(isPresented: $showEditor) {
             PadEditorView(pad: state.selectedPad)
                 .environmentObject(state)
@@ -54,10 +40,12 @@ struct ContentView: View {
         .overlay(alignment: .top) {
             if let message = state.message {
                 Text(message)
-                    .font(.footnote)
+                    .font(Theme.mono(12))
+                    .foregroundStyle(Theme.text)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(Theme.raised, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.line))
                     .padding(.top, 4)
                     .onTapGesture { state.message = nil }
                     .task(id: message) {
@@ -69,8 +57,31 @@ struct ContentView: View {
         .onChange(of: scenePhase) {
             if scenePhase != .active { state.save() }
         }
-        .onChange(of: state.mode) {
-            state.releaseAllFx()
+    }
+}
+
+/// Les six modes, en onglets à icônes.
+struct ModeTabs: View {
+    @EnvironmentObject private var state: AppState
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(PadMode.allCases) { mode in
+                let on = state.mode == mode
+                Button {
+                    state.setMode(mode)
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: mode.icon).font(.system(size: 15, weight: .medium))
+                        Text(mode.rawValue).font(Theme.mono(10, .medium))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(on ? Color.black : Theme.dim)
+                    .background(on ? state.accent.color : Theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 }

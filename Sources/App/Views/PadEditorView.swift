@@ -10,9 +10,9 @@ struct ParamSlider: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(title).font(.caption)
+                Text(title).font(Theme.mono(11)).foregroundStyle(Theme.dim)
                 Spacer()
-                Text(display(value)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(display(value)).font(Theme.mono(11)).foregroundStyle(Theme.text)
             }
             if let step {
                 Slider(value: $value, in: range, step: step)
@@ -27,9 +27,11 @@ struct PadEditorView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
     let pad: Int
-    @State private var askEqualSlices = false
-    @State private var askTransientSlices = false
     @State private var sensitivity: Float = 0.5
+    @State private var tab = 0
+
+    private var accent: Color { state.accent.color }
+    private var cfg: PadConfig { state.project.pads[pad] }
 
     private func bind(_ keyPath: WritableKeyPath<PadConfig, Float>) -> Binding<Float> {
         Binding(
@@ -51,147 +53,138 @@ struct PadEditorView: View {
         )
     }
 
-    private var reverse: Binding<Bool> {
-        Binding(
-            get: { state.project.pads[pad].reverse },
-            set: { on in
-                state.project.pads[pad].reverse = on
-                state.applyParams(pad)
-            }
-        )
-    }
-
     private var name: Binding<String> {
-        Binding(
-            get: { state.project.pads[pad].name },
-            set: { text in
-                state.project.pads[pad].name = text
-                state.markDirty()
-            }
-        )
-    }
-
-    private var title: String {
-        "Pad \(["A", "B", "C", "D"][pad / Layout.padsPerBank])\(pad % Layout.padsPerBank + 1)"
+        Binding(get: { state.project.pads[pad].name }, set: { text in
+            state.project.pads[pad].name = text
+            state.markDirty()
+        })
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if state.hasSample(pad) {
-                        editor
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 6) {
+                        PillButton(title: "son", icon: "waveform", on: tab == 0, accent: accent) { tab = 0 }
+                        PillButton(title: "effets", icon: "dial.medium", on: tab == 1, accent: accent) { tab = 1 }
+                        Spacer()
+                    }
+                    if tab == 1 {
+                        PadFxView(pad: pad)
+                    } else if state.hasSample(pad) {
+                        kindPicker
+                        waveformSection
+                        if cfg.kind == .drum { chopSection }
+                        paramsSection
+                        footer
                     } else {
-                        Text("Pad vide. Arme « Sampler » puis maintiens ce pad pour enregistrer, ou utilise « Importer ».")
-                            .foregroundStyle(.secondary)
+                        kindPicker
+                        Text("pad vide. arme « sampler » puis maintiens ce pad en mode sons, ou utilise « importer ».")
+                            .font(Theme.mono(12)).foregroundStyle(Theme.dim)
                     }
                 }
                 .padding()
             }
-            .navigationTitle(title)
+            .background(Theme.background)
+            .navigationTitle("pad \(state.padLabel(pad).lowercased())")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("OK") { dismiss() }
+                    Button("ok") { dismiss() }
                 }
             }
         }
         .presentationDetents([.medium, .large])
+        .presentationBackground(Theme.background)
     }
 
-    @ViewBuilder
-    private var editor: some View {
-        Group {
-        TextField("Nom", text: name)
-            .textFieldStyle(.roundedBorder)
-
-        WaveformView(peaks: state.peaks(for: pad), start: bind(\.start), end: bind(\.end))
-            .frame(height: 110)
-        Text(String(format: "Durée %.2f s · zone %.0f–%.0f %%", state.duration(for: pad),
-                    min(state.project.pads[pad].start, state.project.pads[pad].end) * 100,
-                    max(state.project.pads[pad].start, state.project.pads[pad].end) * 100))
-            .font(.caption).foregroundStyle(.secondary)
-
-        HStack {
-            Button {
-                state.preview(pad)
-            } label: {
-                Label("Écouter", systemImage: "play.fill")
+    private var kindPicker: some View {
+        HStack(spacing: 6) {
+            ForEach(PadKind.allCases) { kind in
+                PillButton(title: kind.title.lowercased(), icon: kind == .drum ? "square.split.2x2" : "music.note",
+                           on: cfg.kind == kind, accent: accent) {
+                    state.setKind(kind, pad: pad)
+                }
             }
-            .buttonStyle(.borderedProminent)
             Spacer()
-            Toggle("Inversé", isOn: reverse)
-                .fixedSize()
         }
-        }
+    }
 
-        Group {
-            ParamSlider(title: "Volume", value: gainDb, range: -48...12) { db in
+    private var waveformSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("nom", text: name)
+                .font(Theme.mono(14))
+                .padding(8)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
+            WaveformView(peaks: state.peaks(for: pad), start: bind(\.start), end: bind(\.end),
+                         slices: cfg.kind == .drum ? cfg.slices : [], accent: accent)
+                .frame(height: 110)
+            HStack {
+                Text(String(format: "%.2f s", state.duration(for: pad)))
+                    .font(Theme.mono(11)).foregroundStyle(Theme.dim)
+                Spacer()
+                PillButton(title: "inversé", icon: "arrow.left.arrow.right", on: cfg.reverse, accent: accent) {
+                    state.project.pads[pad].reverse.toggle()
+                    state.applyParams(pad)
+                }
+                PillButton(title: "écouter", icon: "play.fill", on: true, accent: accent) { state.preview(pad) }
+            }
+        }
+    }
+
+    private var chopSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("découpe · \(cfg.slices.count) chops").font(Theme.mono(12, .semibold)).foregroundStyle(Theme.text)
+            HStack(spacing: 6) {
+                PillButton(title: "aux attaques", accent: accent) {
+                    state.rechop(pad: pad, method: .transients(sensitivity))
+                }
+                PillButton(title: "8 égaux", accent: accent) { state.rechop(pad: pad, method: .equal(8)) }
+                PillButton(title: "16 égaux", accent: accent) { state.rechop(pad: pad, method: .equal(16)) }
+            }
+            ParamSlider(title: "sensibilité des attaques", value: $sensitivity, range: 0...1) { v in
+                String(format: "%.0f %%", v * 100)
+            }
+        }
+    }
+
+    private var paramsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ParamSlider(title: "volume", value: gainDb, range: -48...12) { db in
                 db <= -47.5 ? "−∞" : String(format: "%+.1f dB", db)
             }
-            ParamSlider(title: "Panoramique", value: bind(\.pan), range: -1...1) { v in
-                abs(v) < 0.02 ? "C" : (v < 0 ? String(format: "G %.0f", -v * 100) : String(format: "D %.0f", v * 100))
+            ParamSlider(title: "pan", value: bind(\.pan), range: -1...1) { v in
+                abs(v) < 0.02 ? "c" : (v < 0 ? String(format: "g %.0f", -v * 100) : String(format: "d %.0f", v * 100))
             }
-            ParamSlider(title: "Hauteur", value: bind(\.pitch), range: -24...24, step: 1) { v in
-                String(format: "%+.0f demi-tons", v)
+            ParamSlider(title: "hauteur", value: bind(\.pitch), range: -24...24, step: 1) { v in
+                String(format: "%+.0f st", v)
             }
-            ParamSlider(title: "Filtre (gauche passe-bas, droite passe-haut)", value: bind(\.filter), range: -1...1) { v in
+            ParamSlider(title: "filtre  (← passe-bas · passe-haut →)", value: bind(\.filter), range: -1...1) { v in
                 if abs(v) < 0.01 { return "off" }
-                if v < 0 { return String(format: "LP %.0f Hz", 20000 * powf(0.0015, -v)) }
-                return String(format: "HP %.0f Hz", 20 * powf(1000, v))
+                if v < 0 { return String(format: "lp %.0f Hz", 20000 * powf(0.0015, -v)) }
+                return String(format: "hp %.0f Hz", 20 * powf(1000, v))
             }
-            ParamSlider(title: "Résonance", value: bind(\.reso), range: 0...1) { v in
+            ParamSlider(title: "résonance", value: bind(\.reso), range: 0...1) { v in
                 String(format: "%.0f %%", v * 100)
             }
-            ParamSlider(title: "Attaque", value: bind(\.attack), range: 0.5...500) { v in
+            ParamSlider(title: "attaque", value: bind(\.attack), range: 0.5...500) { v in
                 String(format: "%.1f ms", v)
             }
-            ParamSlider(title: "Fondu de fin", value: bind(\.release), range: 1...2000) { v in
+            ParamSlider(title: "fondu de fin", value: bind(\.release), range: 1...2000) { v in
                 String(format: "%.0f ms", v)
             }
-            ParamSlider(title: "Envoi reverb", value: bind(\.reverb), range: 0...1) { v in
-                String(format: "%.0f %%", v * 100)
-            }
         }
+    }
 
-        Group {
-        Divider()
-        Text("Découper la zone en slices (remplace les pads de la banque courante)")
-            .font(.caption).foregroundStyle(.secondary)
+    private var footer: some View {
         HStack {
-            Button("16 slices égales") { askEqualSlices = true }
-                .buttonStyle(.bordered)
-            Button("Aux transitoires") { askTransientSlices = true }
-                .buttonStyle(.bordered)
-        }
-        ParamSlider(title: "Sensibilité des transitoires", value: $sensitivity, range: 0...1) { v in
-            String(format: "%.0f %%", v * 100)
-        }
-        }
-
-        Divider()
-        HStack {
-            Button("Normaliser") { state.normalizePad(pad) }
-                .buttonStyle(.bordered)
+            PillButton(title: "normaliser", accent: accent) { state.normalizePad(pad) }
             Spacer()
-            Button("Vider le pad", role: .destructive) {
+            Button(role: .destructive) {
                 state.clearPad(pad)
                 dismiss()
-            }
-            .buttonStyle(.bordered)
-        }
-        .confirmationDialog("Remplacer les pads de la banque par 16 slices ?", isPresented: $askEqualSlices,
-                            titleVisibility: .visible) {
-            Button("Découper", role: .destructive) {
-                state.slice(pad: pad, byTransients: false)
-                dismiss()
-            }
-        }
-        .confirmationDialog("Remplacer les pads de la banque par les slices détectées ?",
-                            isPresented: $askTransientSlices, titleVisibility: .visible) {
-            Button("Découper", role: .destructive) {
-                state.slice(pad: pad, byTransients: true, sensitivity: sensitivity)
-                dismiss()
+            } label: {
+                Text("vider le pad").font(Theme.mono(11, .medium))
             }
         }
     }

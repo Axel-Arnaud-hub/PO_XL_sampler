@@ -20,7 +20,9 @@ enum {
     SC_MAX_STEPS = 64,
     SC_MAX_SAMPLES = 256,
     SC_NUM_FX = 16,
-    SC_MAX_CHAIN = 16
+    SC_MAX_CHAIN = 16,
+    SC_MAX_SLICES = 16,
+    SC_SCOPE_BINS = 128
 };
 
 // Paramètres d'un pad (sc_set_pad_param).
@@ -36,7 +38,29 @@ enum {
     SC_P_RESO,         // résonance 0..1
     SC_P_REVERSE,      // 0 ou 1
     SC_P_REVERB,       // envoi reverb 0..1
+    SC_P_DELAY,        // envoi delay 0..1
+    SC_P_DRIVE_TYPE,   // 0 off, 1 douce, 2 lampe, 3 dure, 4 repliement, 5 gabber
+    SC_P_DRIVE,        // 0..1 (0 à +36 dB avant saturation)
+    SC_P_DRIVE_TONE,   // 0..1 (1 = aucun filtrage après la saturation)
+    SC_P_DRIVE_MIX,    // 0..1
+    SC_P_LOFI_BITS,    // 4..24 (24 = off)
+    SC_P_LOFI_RATE,    // Hz, 500..48000 (au-delà de la fréquence moteur = off)
+    SC_P_SC_DEPTH,     // sidechain : profondeur 0..1 (0 = off)
+    SC_P_SC_LENGTH,    // sidechain : durée en pas, 0.25..8
+    SC_P_SC_CURVE,     // sidechain : 0 remontée rapide .. 1 creux long
+    SC_P_SC_MASK,      // sidechain : pas déclencheurs, bits 0..15 (entier stocké en float)
     SC_P_COUNT
+};
+
+// Réglages globaux des bus (sc_set_global).
+enum {
+    SC_G_REVERB_DECAY = 0,  // secondes (RT60)
+    SC_G_REVERB_DAMP,       // 0..1
+    SC_G_DELAY_STEPS,       // durée du delay en pas (double-croches)
+    SC_G_DELAY_FEEDBACK,    // 0..0.95
+    SC_G_DELAY_TONE,        // 0..1
+    SC_G_DELAY_PINGPONG,    // 0 ou 1
+    SC_G_COUNT
 };
 
 // Effets punch-in du bus master (sc_set_fx). L'ordre suit la grille d'effets.
@@ -74,7 +98,17 @@ void sc_collect_garbage(SamplerCore *core);
 // --- Pads -----------------------------------------------------------------
 void sc_set_pad_sample(SamplerCore *core, int pad, int sampleId);  // -1 = vide
 void sc_set_pad_param(SamplerCore *core, int pad, int param, float value);
-void sc_trigger(SamplerCore *core, int pad, float velocity, float semitones);
+// slice = -1 : toute la zone ; sinon numéro de slice (pads batterie).
+void sc_trigger(SamplerCore *core, int pad, float velocity, float semitones, int slice);
+// kind : 0 mélodique (les pas mémorisent une transposition), 1 batterie (un numéro de slice).
+void sc_set_pad_kind(SamplerCore *core, int pad, int kind);
+// Débuts des slices, en fraction 0..1 de la longueur du sample, triés.
+void sc_set_pad_slices(SamplerCore *core, int pad, const float *starts, int count);
+// Transposition de tout le projet, en demi-tons.
+void sc_set_global_pitch(SamplerCore *core, float semitones);
+void sc_set_global(SamplerCore *core, int param, float value);
+// Courbe de gain du sidechain d'un pad, pour l'affichage (points sur toute la durée).
+void sc_sidechain_curve(float depth, float curve, float *out, int points);
 void sc_set_mute(SamplerCore *core, int pad, int muted);
 void sc_set_solo(SamplerCore *core, int pad, int soloed);
 
@@ -108,6 +142,9 @@ void sc_render(SamplerCore *core, float *left, float *right, int frames);
 float sc_read_peak(SamplerCore *core);
 // Bitmask des pads de la banque qui sonnent en ce moment (pour l'affichage).
 unsigned int sc_active_pads(SamplerCore *core, int bank);
+// Forme d'onde du master sur la durée d'un pas (SC_SCOPE_BINS points min/max).
+// Renvoie un numéro de version qui change à chaque nouvelle fenêtre.
+unsigned int sc_read_scope(SamplerCore *core, float *minOut, float *maxOut, int bins);
 
 // --- Analyse (thread UI) --------------------------------------------------
 // Détecte les attaques d'un signal mono. Écrit les positions (en frames)

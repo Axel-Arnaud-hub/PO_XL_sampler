@@ -11,6 +11,48 @@ enum Layout {
 /// Paramètres de pad, dans le même ordre que SC_P_* côté C++.
 enum PadParam: Int32 {
     case gain = 0, pan, pitch, start, end, attack, release, filter, reso, reverse, reverb
+    case delay, driveType, drive, driveTone, driveMix, lofiBits, lofiRate
+    case scDepth, scLength, scCurve, scMask
+}
+
+/// Réglages globaux, dans le même ordre que SC_G_* côté C++.
+enum GlobalParam: Int32 {
+    case reverbDecay = 0, reverbDamp, delaySteps, delayFeedback, delayTone, delayPingPong
+}
+
+/// Types de saturation (SC_P_DRIVE_TYPE).
+enum DriveType: Int, CaseIterable, Identifiable {
+    case off = 0, soft, tube, hard, fold, gabber
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .off: return "off"
+        case .soft: return "douce"
+        case .tube: return "lampe"
+        case .hard: return "dure"
+        case .fold: return "repli"
+        case .gabber: return "gabber"
+        }
+    }
+}
+
+struct DrivePreset: Identifiable {
+    let name: String
+    let type: DriveType
+    let drive: Float
+    let tone: Float
+    let mix: Float
+    var id: String { name }
+
+    static let all: [DrivePreset] = [
+        DrivePreset(name: "chaud", type: .tube, drive: 0.25, tone: 0.85, mix: 1),
+        DrivePreset(name: "tape", type: .soft, drive: 0.35, tone: 0.75, mix: 1),
+        DrivePreset(name: "crunch", type: .hard, drive: 0.45, tone: 0.8, mix: 1),
+        DrivePreset(name: "hard techno", type: .soft, drive: 0.7, tone: 0.65, mix: 1),
+        DrivePreset(name: "hardcore", type: .hard, drive: 0.85, tone: 0.7, mix: 1),
+        DrivePreset(name: "gabber", type: .gabber, drive: 0.9, tone: 0.55, mix: 1),
+        DrivePreset(name: "fold", type: .fold, drive: 0.4, tone: 0.8, mix: 0.7),
+    ]
 }
 
 enum ScaleType: String, Codable, CaseIterable, Identifiable {
@@ -39,6 +81,20 @@ enum ScaleType: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// Mélodique : les 16 pads du mode Jouer suivent la gamme.
+/// Batterie : le son est découpé à l'enregistrement, chaque pad joue une slice.
+enum PadKind: String, Codable, CaseIterable, Identifiable {
+    case melodic
+    case drum
+    var id: String { rawValue }
+    var title: String { self == .melodic ? "Mélodique" : "Batterie" }
+
+    /// Comme sur le PO-33 : pads 1 à 8 mélodiques, 9 à 16 batterie.
+    static func defaultFor(pad: Int) -> PadKind {
+        pad % Layout.padsPerBank >= 8 ? .drum : .melodic
+    }
+}
+
 let noteNames = ["Do", "Do#", "Ré", "Ré#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"]
 
 struct PadConfig: Codable, Equatable {
@@ -57,12 +113,31 @@ struct PadConfig: Codable, Equatable {
     var reverb: Float = 0
     var muted = false
     var soloed = false
+    var kind = PadKind.melodic
+    var slices: [Float] = []   // débuts des slices (0..1), pads batterie
+    // effets d'insert
+    var delay: Float = 0
+    var driveType = 0
+    var drive: Float = 0.5
+    var driveTone: Float = 1
+    var driveMix: Float = 1
+    var lofiBits: Float = 24
+    var lofiRate: Float = 48_000
+    var scDepth: Float = 0
+    var scLength: Float = 4
+    var scCurve: Float = 0.5
+    var scMask = 0x1111         // pas 1, 5, 9, 13
 
     init() {}
 
-    init(sampleFile: String, name: String) {
+    init(kind: PadKind) {
+        self.kind = kind
+    }
+
+    init(sampleFile: String, name: String, kind: PadKind) {
         self.sampleFile = sampleFile
         self.name = name
+        self.kind = kind
     }
 
     // Décodage tolérant : un champ absent (ancienne version) prend sa valeur par défaut.
@@ -84,6 +159,19 @@ struct PadConfig: Codable, Equatable {
         reverb = try c.decodeIfPresent(Float.self, forKey: .reverb) ?? d.reverb
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? d.muted
         soloed = try c.decodeIfPresent(Bool.self, forKey: .soloed) ?? d.soloed
+        kind = (try? c.decodeIfPresent(PadKind.self, forKey: .kind)) ?? d.kind
+        slices = try c.decodeIfPresent([Float].self, forKey: .slices) ?? []
+        delay = try c.decodeIfPresent(Float.self, forKey: .delay) ?? d.delay
+        driveType = try c.decodeIfPresent(Int.self, forKey: .driveType) ?? d.driveType
+        drive = try c.decodeIfPresent(Float.self, forKey: .drive) ?? d.drive
+        driveTone = try c.decodeIfPresent(Float.self, forKey: .driveTone) ?? d.driveTone
+        driveMix = try c.decodeIfPresent(Float.self, forKey: .driveMix) ?? d.driveMix
+        lofiBits = try c.decodeIfPresent(Float.self, forKey: .lofiBits) ?? d.lofiBits
+        lofiRate = try c.decodeIfPresent(Float.self, forKey: .lofiRate) ?? d.lofiRate
+        scDepth = try c.decodeIfPresent(Float.self, forKey: .scDepth) ?? d.scDepth
+        scLength = try c.decodeIfPresent(Float.self, forKey: .scLength) ?? d.scLength
+        scCurve = try c.decodeIfPresent(Float.self, forKey: .scCurve) ?? d.scCurve
+        scMask = try c.decodeIfPresent(Int.self, forKey: .scMask) ?? d.scMask
     }
 }
 
@@ -101,7 +189,14 @@ struct Project: Codable {
     var swing: Float = 0
     var scaleRoot = 0
     var scaleType = ScaleType.minor
-    var pads = [PadConfig](repeating: PadConfig(), count: Layout.pads)
+    var transpose: Float = 0
+    var reverbDecay: Float = 2.4
+    var reverbDamp: Float = 0.35
+    var delaySteps: Float = 3
+    var delayFeedback: Float = 0.4
+    var delayTone: Float = 0.6
+    var delayPingPong = true
+    var pads = (0..<Layout.pads).map { PadConfig(kind: PadKind.defaultFor(pad: $0)) }
     var steps: [StepData] = []
     var patternLengths = [Int](repeating: 16, count: Layout.patterns)
     var chain: [Int] = []
@@ -116,8 +211,15 @@ struct Project: Codable {
         swing = try c.decodeIfPresent(Float.self, forKey: .swing) ?? d.swing
         scaleRoot = try c.decodeIfPresent(Int.self, forKey: .scaleRoot) ?? d.scaleRoot
         scaleType = (try? c.decodeIfPresent(ScaleType.self, forKey: .scaleType)) ?? d.scaleType
+        transpose = try c.decodeIfPresent(Float.self, forKey: .transpose) ?? 0
+        reverbDecay = try c.decodeIfPresent(Float.self, forKey: .reverbDecay) ?? d.reverbDecay
+        reverbDamp = try c.decodeIfPresent(Float.self, forKey: .reverbDamp) ?? d.reverbDamp
+        delaySteps = try c.decodeIfPresent(Float.self, forKey: .delaySteps) ?? d.delaySteps
+        delayFeedback = try c.decodeIfPresent(Float.self, forKey: .delayFeedback) ?? d.delayFeedback
+        delayTone = try c.decodeIfPresent(Float.self, forKey: .delayTone) ?? d.delayTone
+        delayPingPong = try c.decodeIfPresent(Bool.self, forKey: .delayPingPong) ?? d.delayPingPong
         var loadedPads = try c.decodeIfPresent([PadConfig].self, forKey: .pads) ?? d.pads
-        while loadedPads.count < Layout.pads { loadedPads.append(PadConfig()) }
+        while loadedPads.count < Layout.pads { loadedPads.append(PadConfig(kind: PadKind.defaultFor(pad: loadedPads.count))) }
         pads = Array(loadedPads.prefix(Layout.pads))
         steps = try c.decodeIfPresent([StepData].self, forKey: .steps) ?? []
         var lengths = try c.decodeIfPresent([Int].self, forKey: .patternLengths) ?? d.patternLengths

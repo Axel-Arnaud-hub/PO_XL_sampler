@@ -13,6 +13,27 @@ struct SettingsView: View {
         Binding(get: { state.project.swing }, set: { state.setSwing($0) })
     }
 
+    private var transpose: Binding<Float> {
+        Binding(get: { state.project.transpose }, set: { state.setTranspose($0) })
+    }
+
+    private static let delayChoices: [(String, Float)] = [("1/16", 1), ("1/8", 2), ("1/8 pointée", 3),
+                                                           ("1/4", 4), ("1/4 pointée", 6), ("1/2", 8)]
+
+    private func global(_ keyPath: WritableKeyPath<Project, Float>) -> Binding<Float> {
+        Binding(get: { state.project[keyPath: keyPath] }, set: {
+            state.project[keyPath: keyPath] = $0
+            state.applyGlobals()
+        })
+    }
+
+    private var delaySteps: Binding<Float> {
+        Binding(get: { state.project.delaySteps }, set: {
+            state.project.delaySteps = $0
+            state.applyGlobals()
+        })
+    }
+
     private var root: Binding<Int> {
         Binding(get: { state.project.scaleRoot }, set: {
             state.project.scaleRoot = $0
@@ -44,7 +65,45 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Gamme du mode Clavier") {
+                Section("Transposer tout le projet") {
+                    ParamSlider(title: "Hauteur de tous les samples", value: transpose, range: -12...12, step: 1) { v in
+                        String(format: "%+.0f demi-tons", v)
+                    }
+                    Text("Change la hauteur et la vitesse, comme un disque accéléré ou ralenti.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Section("Bus reverb et delay") {
+                    ParamSlider(title: "Durée de la reverb", value: global(\.reverbDecay), range: 0.3...10) { v in
+                        String(format: "%.1f s", v)
+                    }
+                    ParamSlider(title: "Amortissement des aigus", value: global(\.reverbDamp), range: 0...0.9) { v in
+                        String(format: "%.0f %%", v / 0.9 * 100)
+                    }
+                    Picker("Temps du delay", selection: delaySteps) {
+                        ForEach(Self.delayChoices.indices, id: \.self) { idx in
+                            Text(Self.delayChoices[idx].0).tag(Self.delayChoices[idx].1)
+                        }
+                    }
+                    ParamSlider(title: "Réinjection", value: global(\.delayFeedback), range: 0...0.95) { v in
+                        String(format: "%.0f %%", v * 100)
+                    }
+                    ParamSlider(title: "Tonalité des répétitions", value: global(\.delayTone), range: 0...1) { v in
+                        String(format: "%.0f Hz", 500 * powf(36, v))
+                    }
+                    Toggle("Ping-pong", isOn: Binding(get: { state.project.delayPingPong }, set: {
+                        state.project.delayPingPong = $0
+                        state.applyGlobals()
+                    }))
+                }
+
+                Section("Apparence") {
+                    Picker("Couleur d'accent", selection: $state.accent) {
+                        ForEach(Accent.allCases) { a in Text(a.rawValue).tag(a) }
+                    }
+                }
+
+                Section("Gamme du mode Jouer (pads mélodiques)") {
                     Picker("Tonique", selection: root) {
                         ForEach(0..<12, id: \.self) { i in Text(noteNames[i]).tag(i) }
                     }
@@ -56,7 +115,7 @@ struct SettingsView: View {
                 }
 
                 Section("Jeu") {
-                    Toggle("Vélocité selon la position du doigt", isOn: $state.velocityByPosition)
+                    Toggle("Vélocité selon la position du doigt (haut = fort)", isOn: $state.velocityByPosition)
                     Toggle("Métronome", isOn: Binding(get: { state.metronome }, set: { state.setMetronome($0) }))
                 }
 

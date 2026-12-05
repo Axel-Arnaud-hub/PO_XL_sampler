@@ -5,25 +5,30 @@ ce que font les pads, celui du dessous choisit la banque (A à D, soit 64 pads).
 
 ## Les six modes
 
-| Mode | Toucher un pad... |
+| Onglet | Toucher un pad... |
 |---|---|
-| **Jouer** | joue le sample et sélectionne le pad |
-| **Pas** | allume ou éteint un pas de la piste choisie (rangée de numéros au-dessus) |
-| **Clavier** | joue le pad sélectionné en suivant la gamme choisie dans Réglages |
-| **FX** | active un effet tant que le doigt reste posé |
-| **Mix** | coupe la piste (mute), ou la met en solo si le bouton Solo est allumé |
-| **Pat.** | choisit le pattern (changement à la fin du pattern en cours), ou construit une chaîne si Chaîne est allumé |
+| **sons** | choisit et joue un son de la banque (A à D). Avec « sampler » armé, maintenir = enregistrer dedans |
+| **jouer** | joue le son choisi : 16 notes de la gamme (son mélodique) ou ses 16 chops (son batterie) |
+| **pas** | allume ou éteint un pas. Le pas reprend la dernière note ou le dernier chop joué en mode jouer |
+| **fx** | active un effet tant que le doigt reste posé |
+| **mix** | mute, ou solo si « solo » est allumé. L'onde du master sur un pas s'affiche au-dessus |
+| **pat** | choisit le pattern, ou construit une chaîne si « chaîne » est allumé |
+
+## Sons mélodiques et sons batterie
+
+Comme sur le PO-33, les pads 1 à 8 de chaque banque sont mélodiques et les pads
+9 à 16 sont des pads batterie. Un son enregistré ou importé sur un pad batterie
+est découpé tout de suite à chaque attaque : en mode **jouer**, chaque pad
+joue un de ces morceaux. Un son mélodique se joue en gamme sur les 16 pads.
+Tu peux changer le type d'un pad dans **éditer**, et y redécouper le son
+(aux attaques, en 8 ou 16 parts égales).
 
 ## Sampler en moins de 10 secondes
 
-1. Touche **Sampler** en bas (la première fois, iOS demande l'accès au micro).
+1. Touche **sampler** en bas : l'appli passe en mode sons.
 2. Maintiens un pad : l'enregistrement dure tant que le doigt reste posé.
-3. Relâche : le silence du début est coupé, le son est normalisé, puis assigné au pad.
-
-L'entrée utilisée est celle d'iOS : micro de l'iPhone, ou micro / interface
-USB-C si elle est branchée (visible dans Réglages > Sampling).
-
-Touche à nouveau **Sampler** pour désarmer et rejouer les pads normalement.
+3. Relâche : le silence du début est coupé, le son est normalisé, puis assigné
+   au pad (et découpé si c'est un pad batterie).
 
 ## Importer des fichiers
 
@@ -34,21 +39,39 @@ Pour le son du PC : exporte un WAV depuis FL Studio, puis AirDrop ou iCloud Driv
 
 ## Éditer un pad
 
-**Éditer** ouvre le pad sélectionné : forme d'onde (fais glisser le doigt pour
-déplacer le début ou la fin), volume, panoramique, hauteur, filtre (à gauche
-passe-bas, à droite passe-haut), résonance, attaque, fondu de fin, envoi
-reverb, lecture inversée.
+**éditer** ouvre le pad sélectionné : type (mélodique ou batterie), forme
+d'onde (fais glisser le doigt pour déplacer le début ou la fin, les traits
+fins marquent les chops), volume, pan, hauteur, filtre (à gauche passe-bas, à
+droite passe-haut), résonance, attaque, fondu de fin, envoi reverb, lecture
+inversée. Le fichier d'origine n'est jamais modifié.
 
-**Découper** remplace les pads de la banque courante par des slices de la zone
-choisie : 16 parts égales, ou une slice par attaque détectée (règle la
-sensibilité). Le fichier d'origine n'est jamais modifié.
+## Effets par pad (onglet « effets » de l'éditeur)
+
+- **Saturation** : six types (douce, lampe, dure, repli, gabber) calculés sans
+  repliement audible, avec drive, tonalité et mix. Presets : chaud, tape,
+  crunch, hard techno, hardcore, gabber, fold.
+- **Lofi** : réduction des bits (24 = off) et de la fréquence (48 kHz = off).
+- **Envois** vers la reverb et le delay partagés. Leur durée, le temps du
+  delay (1/16 à 1/2, synchronisé au tempo), la réinjection, la tonalité et le
+  ping-pong se règlent dans Réglages.
+- **Sidechain** : le son se creuse sur les pas choisis, puis remonte selon la
+  courbe (comme Kickstart). Profondeur, courbe, durée (1/4 de pas à 2 temps),
+  pas déclencheurs (16 cases, ou presets noires, croches, contretemps...).
+  Il agit pendant la lecture.
+- « copier ces effets sur la banque » applique les réglages aux 15 autres pads.
+
+## Réglages
+
+Tempo au dixième, swing, **transposition de tout le projet** (de −12 à +12
+demi-tons), gamme du mode jouer, couleur d'accent, vélocité selon la position
+du doigt, réglages du sampling.
 
 ## Séquencer
 
 - **▶** lance la lecture, **●** active l'enregistrement live : ce que tu joues
-  en mode Jouer ou Clavier s'écrit dans le pattern, calé sur le pas le plus proche.
+  en mode sons ou jouer s'écrit dans le pattern, calé sur le pas le plus proche.
 - Le bouton métronome ajoute un clic sur chaque temps (il n'est pas enregistré).
-- En mode **Pas**, le menu « 16 pas ▾ » change la longueur (8 à 64 pas) et
+- En mode **pas**, la rangée de numéros choisit la piste, et le menu « 16 pas ▾ » change la longueur (8 à 64 pas) et
   permet d'effacer la piste ou le pattern. Au-delà de 16 pas, des pages apparaissent.
 - Le tempo (au dixième près) et le swing se règlent dans **Réglages**, ou en
   touchant le BPM en haut à droite.
@@ -72,6 +95,6 @@ Si quelque chose plante, envoie-moi le contenu de `journal.txt`.
 ## Pas encore dans cette version
 
 Mode stretch, parameter locks, probabilité et micro-timing, mode chanson
-éditable, effets d'insert par piste, export WAV et stems pour FL Studio,
+éditable, export WAV et stems pour FL Studio, synthés kick et basse, granulizer,
 interpolation sinc (la lecture utilise pour l'instant une interpolation de
 Hermite à 4 points), mètre LUFS.

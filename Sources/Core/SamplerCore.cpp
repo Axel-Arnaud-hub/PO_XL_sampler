@@ -29,12 +29,19 @@ struct TriggerEvent {
     int pad;
     float velocity;
     float semitones;
+    int slice;
 };
+
+constexpr int kScopeBins = SC_SCOPE_BINS;
 
 struct PadParams {
     std::atomic<float> v[SC_P_COUNT];
     PadParams() {
-        const float defaults[SC_P_COUNT] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        const float defaults[SC_P_COUNT] = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                            0.0f,                       // delay
+                                            0.0f, 0.5f, 1.0f, 1.0f,     // drive : type, quantité, tonalité, mix
+                                            24.0f, 192000.0f,           // lofi : bits, fréquence
+                                            0.0f, 4.0f, 0.5f, 4369.0f}; // sidechain : profondeur, durée, courbe, pas 1-5-9-13
         for (int i = 0; i < SC_P_COUNT; ++i) v[i].store(defaults[i], std::memory_order_relaxed);
     }
     float get(int p) const { return v[p].load(std::memory_order_relaxed); }
@@ -47,7 +54,7 @@ struct Voice {
     const SampleBuffer *buf = nullptr;
     double pos = 0, inc = 1;
     double regionStart = 0, regionEnd = 0;
-    float gainL = 1, gainR = 1, send = 0;
+    float gainL = 1, gainR = 1;
     float env = 0, attackInc = 1;
     float releaseLen = 64;
     bool stopping = false;
@@ -56,6 +63,27 @@ struct Voice {
     dsp::SVF fL, fR;
     uint32_t age = 0;
 };
+
+constexpr int kMaxBlock = 1024;
+constexpr int kMaxBlockSteps = 16;
+
+// État des effets d'insert d'un pad.
+struct PadFx {
+    dsp::Shaper s1L, s1R, s2L, s2R;
+    dsp::DCBlock dcL, dcR;
+    dsp::OnePole toneL, toneR;
+    float toneSet = -1;
+    float holdL = 0, holdR = 0, holdCount = 0;
+    double scPos = -1;  // samples depuis le dernier déclenchement du sidechain, -1 = repos
+};
+
+// Gain du sidechain à la position x (0..1 de sa durée).
+inline float sidechainGain(float x, float depth, float curve, float attackFrac) {
+    if (x < 0 || x >= 1) return 1.0f;
+    const float p = 0.35f + clampf(curve, 0.0f, 1.0f) * 3.5f;
+    const float a = attackFrac > 0 ? std::min(1.0f, x / attackFrac) : 1.0f;
+    return 1.0f - clampf(depth, 0.0f, 1.0f) * a * (1.0f - std::pow(x, p));
+}
 
 }  // namespace
 
@@ -77,6 +105,27 @@ struct SamplerCore {
     std::array<PadParams, SC_NUM_PADS> params;
     std::array<std::atomic<int>, SC_NUM_PADS> mute{};
     std::array<std::atomic<int>, SC_NUM_PADS> solo{};
+    std::array<std::atomic<int>, SC_NUM_PADS> padKind{};  // 0 mélodique, 1 batterie
+    std::array<std::array<std::atomic<float>, SC_MAX_SLICES>, SC_NUM_PADS> sliceStart{};
+    std::array<std::atomic<int>, SC_NUM_PADS> sliceCount{};
+    std::atomic<float> globalPitch{0.0f};
+
+    // --- bus de pads et bus d'effets partagés
+    std::vector<float> padBufL, padBufR;
+    std::array<bool, SC_NUM_PADS> padUsed{};
+    std::array<PadFx, SC_NUM_PADS> padFx{};
+    std::vector<float> mixL, mixR, revInL, revInR, dlyInL, dlyInR, clickBuf;
+    std::array<std::pair<int, int>, kMaxBlockSteps> blockSteps{};
+    int blockStepCount = 0;
+    std::array<std::atomic<float>, SC_G_COUNT> globals{};
+    dsp::Delay delay;
+    float lastDelayTone = -1, lastReverbDecay = -1;
+
+    // --- oscilloscope : forme d'onde du master sur la durée d'un pas
+    std::array<std::atomic<float>, kScopeBins> scopeMin{}, scopeMax{};
+    std::array<float, kScopeBins> scopeWorkMin{}, scopeWorkMax{};
+    double scopePos = 0;
+    std::atomic<uint32_t> scopeVersion{0};
 
     // --- file d'événements UI -> audio (un producteur, un consommateur)
     std::array<TriggerEvent, kEventQueue> queue{};
@@ -140,6 +189,15 @@ struct SamplerCore {
         for (auto &p : padSample) p.store(-1);
         for (auto &m : mute) m.store(0);
         for (auto &s : solo) s.store(0);
+        for (auto &k : padKind) k.store(0);
+        for (auto &c : sliceCount) c.store(0);
+        for (auto &pad : sliceStart)
+            for (auto &x : pad) x.store(0.0f);
+        for (int i = 0; i < kScopeBins; ++i) {
+            scopeMin[i].store(0);
+            scopeMax[i].store(0);
+            scopeWorkMin[i] = scopeWorkMax[i] = 0;
+        }
         for (auto &m : activeMask) m.store(0);
         for (auto &c : chain) c.store(0);
         for (auto &l : patternLength) l.store(16);
@@ -147,6 +205,18 @@ struct SamplerCore {
         for (auto &v : stepVel) v.store(0, std::memory_order_relaxed);
         for (auto &n : stepNote) n.store(0, std::memory_order_relaxed);
         skipStep.fill(-1);
+
+        padBufL.assign(SC_NUM_PADS * kMaxBlock, 0.0f);
+        padBufR.assign(SC_NUM_PADS * kMaxBlock, 0.0f);
+        for (auto *b : {&mixL, &mixR, &revInL, &revInR, &dlyInL, &dlyInR, &clickBuf}) b->assign(kMaxBlock, 0.0f);
+        padUsed.fill(false);
+        for (auto &f : padFx) {
+            f.dcL.set(sr);
+            f.dcR.set(sr);
+        }
+        const float gdefaults[SC_G_COUNT] = {2.4f, 0.35f, 3.0f, 0.4f, 0.6f, 1.0f};
+        for (int i = 0; i < SC_G_COUNT; ++i) globals[i].store(gdefaults[i]);
+        delay.init(sr);
 
         capSize = static_cast<int>(sr * 4.0f);
         capL.assign(capSize, 0.0f);
@@ -188,7 +258,8 @@ struct SamplerCore {
     }
 
     // ---------------------------------------------------------------- voix
-    void startVoice(int pad, float velocity, float semitones) {
+    // slice >= 0 : joue seulement ce morceau (pads batterie)
+    void startVoice(int pad, float velocity, float semitones, int slice = -1) {
         const int sid = padSample[pad].load(std::memory_order_relaxed);
         if (sid < 0 || sid >= SC_MAX_SAMPLES) return;
         const SampleBuffer *buf = samples[sid].load(std::memory_order_acquire);
@@ -226,13 +297,25 @@ struct SamplerCore {
         float start = clampf(p.get(SC_P_START), 0.0f, 1.0f);
         float end = clampf(p.get(SC_P_END), 0.0f, 1.0f);
         if (end < start) std::swap(start, end);
+        const int nSlices = sliceCount[pad].load(std::memory_order_relaxed);
+        if (slice >= 0 && nSlices > 0) {
+            const int k = slice % nSlices;
+            const float s0 = clampf(sliceStart[pad][k].load(std::memory_order_relaxed), 0.0f, 1.0f);
+            const float s1 = (k + 1 < nSlices) ? clampf(sliceStart[pad][k + 1].load(std::memory_order_relaxed), 0.0f, 1.0f)
+                                               : end;
+            if (s1 > s0) {
+                start = s0;
+                end = s1;
+            }
+        }
         v.regionStart = start * (buf->frames - 1);
         v.regionEnd = end * (buf->frames - 1);
         if (v.regionEnd - v.regionStart < 32) {
             v.active = false;
             return;
         }
-        const double ratio = std::pow(2.0, (p.get(SC_P_PITCH) + semitones) / 12.0);
+        const double ratio = std::pow(
+            2.0, (p.get(SC_P_PITCH) + semitones + globalPitch.load(std::memory_order_relaxed)) / 12.0);
         const bool reverse = p.get(SC_P_REVERSE) > 0.5f;
         v.inc = reverse ? -ratio : ratio;
         v.pos = reverse ? v.regionEnd : v.regionStart;
@@ -242,7 +325,6 @@ struct SamplerCore {
         const float angle = (pan + 1.0f) * 0.25f * dsp::kPi;  // panoramique à puissance constante
         v.gainL = gain * std::cos(angle) * 1.41421356f;
         v.gainR = gain * std::sin(angle) * 1.41421356f;
-        v.send = clampf(p.get(SC_P_REVERB), 0.0f, 1.0f);
 
         const float attackMs = std::max(0.5f, p.get(SC_P_ATTACK));
         v.attackInc = 1.0f / (attackMs * 0.001f * sr);
@@ -263,7 +345,7 @@ struct SamplerCore {
         }
     }
 
-    inline void renderVoice(Voice &v, float &outL, float &outR, float &sendL, float &sendR) {
+    inline void renderVoice(Voice &v, float &outL, float &outR) {
         const SampleBuffer &b = *v.buf;
         const bool forward = v.inc > 0;
         const double remaining = forward ? (v.regionEnd - v.pos) : (v.pos - v.regionStart);
@@ -304,8 +386,6 @@ struct SamplerCore {
         r *= g * v.gainR;
         outL += l;
         outR += r;
-        sendL += l * v.send;
-        sendR += r * v.send;
     }
 
     // ---------------------------------------------------------------- séquenceur
@@ -320,7 +400,9 @@ struct SamplerCore {
                 continue;
             }
             if (!padAudible(pad, anySolo)) continue;
-            startVoice(pad, vel / 255.0f, stepNote[idx].load(std::memory_order_relaxed));
+            const int note = stepNote[idx].load(std::memory_order_relaxed);
+            if (padKind[pad].load(std::memory_order_relaxed) == 1) startVoice(pad, vel / 255.0f, 0.0f, note);
+            else startVoice(pad, vel / 255.0f, static_cast<float>(note), -1);
         }
         if (metronome.load(std::memory_order_relaxed) && (s % 4) == 0) {
             clickEnv = 0.35f;
@@ -340,7 +422,9 @@ struct SamplerCore {
         if (q >= 0) currentPattern.store(q, std::memory_order_relaxed);
     }
 
-    void recordLive(int pad, float velocity, float semitones) {
+    void recordLive(int pad, float velocity, float semitones, int slice) {
+        // pads batterie : le pas mémorise le numéro de slice ; mélodiques : la transposition
+        if (padKind[pad].load(std::memory_order_relaxed) == 1) semitones = static_cast<float>(std::max(0, slice));
         // quantification au pas le plus proche
         const int pat = currentPattern.load(std::memory_order_relaxed);
         const int len = std::max(1, patternLength[pat].load(std::memory_order_relaxed));
@@ -420,6 +504,124 @@ struct SamplerCore {
         }
     }
 
+    // Effets d'insert d'un pad sur le bloc : saturation, lofi, sidechain, puis envois.
+    void processPad(int p, int frames, bool isPlaying, double sps) {
+        const PadParams &prm = params[p];
+        PadFx &fx = padFx[p];
+        const float depth = prm.get(SC_P_SC_DEPTH);
+        const bool sidechain = depth > 0.001f && isPlaying;
+        if (!isPlaying) fx.scPos = -1;
+        if (!padUsed[p] && !sidechain) return;
+
+        const int mask = static_cast<int>(prm.get(SC_P_SC_MASK)) & 0xFFFF;
+        const double scLen = std::max(16.0, sps * clampf(prm.get(SC_P_SC_LENGTH), 0.25f, 8.0f));
+        const float scCurve = prm.get(SC_P_SC_CURVE);
+        const float attackFrac = static_cast<float>(0.0015 * sr / scLen);
+
+        if (!padUsed[p]) {  // pad silencieux : on fait seulement avancer l'enveloppe du sidechain
+            int lastTrig = -1;
+            for (int k = 0; k < blockStepCount; ++k)
+                if (mask & (1 << (blockSteps[k].second % 16))) lastTrig = blockSteps[k].first;
+            if (lastTrig >= 0) fx.scPos = frames - lastTrig;
+            else if (fx.scPos >= 0) fx.scPos += frames;
+            return;
+        }
+
+        const int type = static_cast<int>(prm.get(SC_P_DRIVE_TYPE));
+        const float drive = clampf(prm.get(SC_P_DRIVE), 0.0f, 1.0f);
+        const float mix = clampf(prm.get(SC_P_DRIVE_MIX), 0.0f, 1.0f);
+        const float tone = clampf(prm.get(SC_P_DRIVE_TONE), 0.0f, 1.0f);
+        if (tone != fx.toneSet) {
+            fx.toneSet = tone;
+            const float fc = 600.0f * std::pow(35.0f, tone);  // 600 Hz .. 21 kHz
+            fx.toneL.set(fc, sr);
+            fx.toneR.set(fc, sr);
+        }
+        const float inGain = (type == 4) ? (1.0f + drive * 9.0f) : dsp::dbToGain(drive * 36.0f);
+        const float bits = clampf(prm.get(SC_P_LOFI_BITS), 2.0f, 24.0f);
+        const float rate = prm.get(SC_P_LOFI_RATE);
+        const bool lofiBits = bits < 23.5f;
+        const bool lofiRate = rate < sr * 0.98f;
+        const float levels = std::pow(2.0f, bits - 1.0f);
+        const float holdStep = lofiRate ? sr / std::max(200.0f, rate) : 1.0f;
+        const float revSend = clampf(prm.get(SC_P_REVERB), 0.0f, 1.0f);
+        const float dlySend = clampf(prm.get(SC_P_DELAY), 0.0f, 1.0f);
+
+        float *bl = &padBufL[p * kMaxBlock];
+        float *br = &padBufR[p * kMaxBlock];
+        int nextStep = 0;
+        for (int n = 0; n < frames; ++n) {
+            float l = bl[n], r = br[n];
+            bl[n] = br[n] = 0.0f;  // le bus est vidé au passage
+
+            if (type > 0) {
+                float wl, wr;
+                if (type == 5) {  // gabber : deux étages, doux puis dur
+                    wl = fx.s2L.process(3, 1.8f * fx.s1L.process(1, l * inGain));
+                    wr = fx.s2R.process(3, 1.8f * fx.s1R.process(1, r * inGain));
+                } else {
+                    wl = fx.s1L.process(type, l * inGain);
+                    wr = fx.s1R.process(type, r * inGain);
+                }
+                wl = fx.dcL.process(wl) * 0.8f;
+                wr = fx.dcR.process(wr) * 0.8f;
+                if (tone < 0.999f) {
+                    wl = fx.toneL.process(wl);
+                    wr = fx.toneR.process(wr);
+                }
+                l += (wl - l) * mix;
+                r += (wr - r) * mix;
+            }
+
+            if (lofiRate) {
+                fx.holdCount += 1.0f;
+                if (fx.holdCount >= holdStep) {
+                    fx.holdCount -= holdStep;
+                    fx.holdL = l;
+                    fx.holdR = r;
+                }
+                l = fx.holdL;
+                r = fx.holdR;
+            }
+            if (lofiBits) {
+                l = std::round(l * levels) / levels;
+                r = std::round(r * levels) / levels;
+            }
+
+            if (sidechain) {
+                while (nextStep < blockStepCount && blockSteps[nextStep].first <= n) {
+                    if (mask & (1 << (blockSteps[nextStep].second % 16))) fx.scPos = 0;
+                    ++nextStep;
+                }
+                if (fx.scPos >= 0) {
+                    const float g = sidechainGain(static_cast<float>(fx.scPos / scLen), depth, scCurve, attackFrac);
+                    l *= g;
+                    r *= g;
+                    fx.scPos += 1.0;
+                    if (fx.scPos >= scLen) fx.scPos = -1;
+                }
+            }
+
+            mixL[n] += l;
+            mixR[n] += r;
+            revInL[n] += l * revSend;
+            revInR[n] += r * revSend;
+            dlyInL[n] += l * dlySend;
+            dlyInR[n] += r * dlySend;
+        }
+        padUsed[p] = false;
+    }
+
+    void publishScope() {
+        for (int i = 0; i < kScopeBins; ++i) {
+            scopeMin[i].store(scopeWorkMin[i], std::memory_order_relaxed);
+            scopeMax[i].store(scopeWorkMax[i], std::memory_order_relaxed);
+            scopeWorkMin[i] = scopeWorkMax[i] = 0;
+        }
+        scopePos = 0;
+        scopeVersion.fetch_add(1, std::memory_order_release);
+    }
+
     static inline float approach(float cur, float target, float step) {
         if (cur < target) return std::min(target, cur + step);
         if (cur > target) return std::max(target, cur - step);
@@ -475,8 +677,8 @@ struct SamplerCore {
         const int tail = qTail.load(std::memory_order_acquire);
         while (head != tail) {
             const TriggerEvent &e = queue[head];
-            startVoice(e.pad, e.velocity, e.semitones);
-            if (rec) recordLive(e.pad, e.velocity, e.semitones);
+            startVoice(e.pad, e.velocity, e.semitones, e.slice);
+            if (rec) recordLive(e.pad, e.velocity, e.semitones, e.slice);
             head = (head + 1) % kEventQueue;
         }
         qHead.store(head, std::memory_order_release);
@@ -507,7 +709,8 @@ struct SamplerCore {
         const float pitchT = wantPitch >= 0 ? 1.0f : 0.0f;
         const float crushStep = sr / 11025.0f;
 
-        float blockPeak = 0;
+        // ---- Étape A : séquenceur et voix, chaque voix écrit dans le bus de son pad
+        blockStepCount = 0;
         for (int n = 0; n < frames; ++n) {
             // --- séquenceur, précis à l'échantillon près
             if (isPlaying) {
@@ -519,6 +722,8 @@ struct SamplerCore {
                     stepFired = true;
                     currentStep.store(step, std::memory_order_relaxed);
                     fireStep(step, anySolo);
+                    publishScope();
+                    if (blockStepCount < kMaxBlockSteps) blockSteps[blockStepCount++] = {n, step};
                 }
                 stepPhase += 1.0 / sps;
                 if (stepPhase >= 1.0) {
@@ -532,10 +737,13 @@ struct SamplerCore {
                 }
             }
 
-            // --- voix
-            float l = 0, r = 0, sendL = 0, sendR = 0;
+            // --- voix -> bus des pads
             for (auto &v : voices)
-                if (v.active) renderVoice(v, l, r, sendL, sendR);
+                if (v.active) {
+                    const int base = v.pad * kMaxBlock + n;
+                    renderVoice(v, padBufL[base], padBufR[base]);
+                    padUsed[v.pad] = true;
+                }
 
             // --- métronome (pas envoyé dans les effets)
             float click = 0;
@@ -544,6 +752,39 @@ struct SamplerCore {
                 click = clickEnv * std::sin(2.0f * dsp::kPi * clickPhase);
                 clickEnv *= 0.9985f;
             }
+            clickBuf[n] = click;
+        }
+
+        // ---- Étape B : effets d'insert de chaque pad, puis envois reverb / delay
+        for (int n = 0; n < frames; ++n) mixL[n] = mixR[n] = revInL[n] = revInR[n] = dlyInL[n] = dlyInR[n] = 0;
+        for (int p = 0; p < SC_NUM_PADS; ++p) processPad(p, frames, isPlaying, sps);
+
+        // ---- Étape C : master
+        const float dlyFb = clampf(globals[SC_G_DELAY_FEEDBACK].load(std::memory_order_relaxed), 0.0f, 0.95f);
+        const bool pingpong = globals[SC_G_DELAY_PINGPONG].load(std::memory_order_relaxed) > 0.5f;
+        delay.target = static_cast<float>(sps * clampf(globals[SC_G_DELAY_STEPS].load(std::memory_order_relaxed), 0.25f, 16.0f));
+        const float dTone = clampf(globals[SC_G_DELAY_TONE].load(std::memory_order_relaxed), 0.0f, 1.0f);
+        if (dTone != lastDelayTone) {
+            lastDelayTone = dTone;
+            delay.toneL.set(500.0f * std::pow(36.0f, dTone), sr);
+            delay.toneR.set(500.0f * std::pow(36.0f, dTone), sr);
+        }
+        const float rDecay = globals[SC_G_REVERB_DECAY].load(std::memory_order_relaxed);
+        if (rDecay != lastReverbDecay) {
+            lastReverbDecay = rDecay;
+            reverb.setDecay(rDecay);
+        }
+        reverb.damp = clampf(globals[SC_G_REVERB_DAMP].load(std::memory_order_relaxed), 0.0f, 0.95f);
+
+        float blockPeak = 0;
+        for (int n = 0; n < frames; ++n) {
+            float l = mixL[n], r = mixR[n];
+            const float sendL = revInL[n], sendR = revInR[n];
+            const float click = clickBuf[n];
+            float dl, dr;
+            delay.process(dlyInL[n], dlyInR[n], dlyFb, pingpong, dl, dr);
+            l += dl;
+            r += dr;
 
             // --- reverb (envois des pads + "throw" du master)
             throwMix = approach(throwMix, throwT, smooth);
@@ -651,6 +892,16 @@ struct SamplerCore {
             l = clampf(l + click, -1.0f, 1.0f);
             r = clampf(r + click, -1.0f, 1.0f);
             blockPeak = std::max(blockPeak, std::max(std::fabs(l), std::fabs(r)));
+            {
+                // oscilloscope : une fenêtre = un pas (calée sur les pas pendant la lecture)
+                const int bin = std::min(kScopeBins - 1, static_cast<int>(scopePos / sps * kScopeBins));
+                const float m = 0.5f * (l + r);
+                scopeWorkMin[bin] = std::min(scopeWorkMin[bin], m);
+                scopeWorkMax[bin] = std::max(scopeWorkMax[bin], m);
+                scopePos += 1.0;
+                if (scopePos >= sps && !isPlaying) publishScope();
+                if (scopePos >= sps * 2) publishScope();  // sécurité si le tempo change
+            }
             outL[n] = l;
             if (outR != outL) outR[n] = r;
         }
@@ -725,17 +976,43 @@ void sc_set_pad_param(SamplerCore *core, int pad, int param, float value) {
     core->params[pad].v[param].store(value, std::memory_order_relaxed);
 }
 
-void sc_trigger(SamplerCore *core, int pad, float velocity, float semitones) {
+void sc_trigger(SamplerCore *core, int pad, float velocity, float semitones, int slice) {
     if (!core || pad < 0 || pad >= SC_NUM_PADS) return;
     const int tail = core->qTail.load(std::memory_order_relaxed);
     const int next = (tail + 1) % kEventQueue;
     if (next == core->qHead.load(std::memory_order_acquire)) return;  // file pleine
-    core->queue[tail] = {pad, velocity, semitones};
+    core->queue[tail] = {pad, velocity, semitones, slice};
     core->qTail.store(next, std::memory_order_release);
 }
 
 void sc_set_mute(SamplerCore *core, int pad, int muted) {
     if (core && pad >= 0 && pad < SC_NUM_PADS) core->mute[pad].store(muted ? 1 : 0);
+}
+
+void sc_set_pad_kind(SamplerCore *core, int pad, int kind) {
+    if (core && pad >= 0 && pad < SC_NUM_PADS) core->padKind[pad].store(kind == 1 ? 1 : 0);
+}
+
+void sc_set_pad_slices(SamplerCore *core, int pad, const float *starts, int count) {
+    if (!core || pad < 0 || pad >= SC_NUM_PADS) return;
+    count = std::max(0, std::min(count, static_cast<int>(SC_MAX_SLICES)));
+    core->sliceCount[pad].store(0);  // désactive pendant l'écriture
+    for (int i = 0; i < count; ++i) core->sliceStart[pad][i].store(starts ? clampf(starts[i], 0.0f, 1.0f) : 0.0f);
+    core->sliceCount[pad].store(count);
+}
+
+void sc_set_global_pitch(SamplerCore *core, float semitones) {
+    if (core && std::isfinite(semitones)) core->globalPitch.store(clampf(semitones, -24.0f, 24.0f));
+}
+
+unsigned int sc_read_scope(SamplerCore *core, float *minOut, float *maxOut, int bins) {
+    if (!core || !minOut || !maxOut) return 0;
+    bins = std::min(bins, static_cast<int>(SC_SCOPE_BINS));
+    for (int i = 0; i < bins; ++i) {
+        minOut[i] = core->scopeMin[i].load(std::memory_order_relaxed);
+        maxOut[i] = core->scopeMax[i].load(std::memory_order_relaxed);
+    }
+    return core->scopeVersion.load(std::memory_order_acquire);
 }
 
 void sc_set_solo(SamplerCore *core, int pad, int soloed) {
@@ -841,7 +1118,23 @@ void sc_set_fx(SamplerCore *core, int fx, int on) {
 
 void sc_render(SamplerCore *core, float *left, float *right, int frames) {
     if (!core || !left || !right || frames <= 0) return;
-    core->render(left, right, frames);
+    // découpe en blocs de kMaxBlock au plus (taille des bus internes)
+    int done = 0;
+    while (done < frames) {
+        const int n = std::min(kMaxBlock, frames - done);
+        core->render(left + done, right + done, n);
+        done += n;
+    }
+}
+
+void sc_set_global(SamplerCore *core, int param, float value) {
+    if (core && param >= 0 && param < SC_G_COUNT && std::isfinite(value)) core->globals[param].store(value);
+}
+
+void sc_sidechain_curve(float depth, float curve, float *out, int points) {
+    if (!out || points <= 0) return;
+    for (int i = 0; i < points; ++i)
+        out[i] = sidechainGain(static_cast<float>(i) / points, depth, curve, 0.01f);
 }
 
 float sc_read_peak(SamplerCore *core) { return core ? core->peak.exchange(0.0f) : 0.0f; }

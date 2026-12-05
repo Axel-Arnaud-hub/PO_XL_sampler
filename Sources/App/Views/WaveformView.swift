@@ -5,6 +5,8 @@ struct WaveformView: View {
     let peaks: [Float]
     @Binding var start: Float
     @Binding var end: Float
+    var slices: [Float] = []
+    var accent: Color = .white
 
     var body: some View {
         GeometryReader { geo in
@@ -22,7 +24,14 @@ struct WaveformView: View {
                         path.move(to: CGPoint(x: x, y: size.height / 2 - a))
                         path.addLine(to: CGPoint(x: x, y: size.height / 2 + a))
                     }
-                    context.stroke(path, with: .color(.orange), lineWidth: 1)
+                    context.stroke(path, with: .color(accent.opacity(0.85)), lineWidth: 1)
+                    var marks = Path()
+                    for s in slices {
+                        let x = CGFloat(s) * size.width
+                        marks.move(to: CGPoint(x: x, y: 0))
+                        marks.addLine(to: CGPoint(x: x, y: size.height))
+                    }
+                    context.stroke(marks, with: .color(.white.opacity(0.35)), lineWidth: 1)
                 }
                 Rectangle()
                     .fill(Color.black.opacity(0.6))

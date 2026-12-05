@@ -127,7 +127,14 @@ struct Reverb {
     std::vector<float> pre;
     int preLen = 1, prePos = 0;
 
+    float srate = 48000;
+    // Durée de la queue (RT60), sans réallocation : utilisable depuis le thread audio.
+    void setDecay(float rt60) {
+        rt60 = clampf(rt60, 0.2f, 20.0f);
+        for (int i = 0; i < N; ++i) g[i] = std::pow(10.0f, -3.0f * len[i] / (rt60 * srate));
+    }
     void init(float sr, float rt60 = 2.4f) {
+        srate = sr;
         static const int base[N] = {1031, 1327, 1523, 1801, 2053, 2311, 2633, 2939};
         const float scale = sr / 48000.0f;
         for (int i = 0; i < N; ++i) {
@@ -233,6 +240,95 @@ struct Limiter {
 
         l = clampf(ol * gain, -ceiling, ceiling);
         r = clampf(orr * gain, -ceiling, ceiling);
+    }
+};
+
+// Saturations avec anti-aliasing par antidérivée (ADAA, 1er ordre), en double.
+// type 1 : douce (tanh), 2 : lampe (asymétrique), 3 : écrêtage dur, 4 : repliement (sinus).
+struct Shaper {
+    double x1 = 0;
+    static constexpr double kBias = 0.35;
+    static double logcosh(double x) {
+        const double a = std::fabs(x);
+        return a + std::log1p(std::exp(-2.0 * a)) - 0.6931471805599453;
+    }
+    static double f(int type, double x) {
+        switch (type) {
+            case 1: return std::tanh(x);
+            case 2: return std::tanh(x + kBias) - std::tanh(kBias);
+            case 3: return x < -1 ? -1 : (x > 1 ? 1 : x);
+            case 4: return std::sin(x);
+            default: return x;
+        }
+    }
+    static double F(int type, double x) {
+        switch (type) {
+            case 1: return logcosh(x);
+            case 2: return logcosh(x + kBias) - x * std::tanh(kBias);
+            case 3: return std::fabs(x) <= 1 ? 0.5 * x * x : std::fabs(x) - 0.5;
+            case 4: return -std::cos(x);
+            default: return 0.5 * x * x;
+        }
+    }
+    inline float process(int type, float xf) {
+        const double x = xf;
+        const double dx = x - x1;
+        double y;
+        if (std::fabs(dx) < 1e-5) y = f(type, 0.5 * (x + x1));
+        else y = (F(type, x) - F(type, x1)) / dx;
+        x1 = x;
+        return static_cast<float>(y);
+    }
+};
+
+// Passe-bas à un pôle (tonalité).
+struct OnePole {
+    float z = 0, a = 1;
+    void set(float fc, float sr) { a = 1.0f - std::exp(-2.0f * kPi * std::min(fc, sr * 0.49f) / sr); }
+    inline float process(float x) {
+        z += a * (x - z);
+        return z;
+    }
+};
+
+// Delay stéréo synchronisé au tempo, avec ping-pong et filtre dans la réinjection.
+struct Delay {
+    std::vector<float> bl, br;
+    int size = 1, w = 0;
+    float time = 1000;       // en samples, lissé
+    float target = 1000;
+    OnePole toneL, toneR;
+    void init(float sr, float maxSeconds = 4.0f) {
+        size = static_cast<int>(sr * maxSeconds) + 4;
+        bl.assign(size, 0.0f);
+        br.assign(size, 0.0f);
+        w = 0;
+        toneL.set(6000, sr);
+        toneR.set(6000, sr);
+    }
+    inline float read(const std::vector<float> &b, float d) const {
+        float rp = static_cast<float>(w) - d;
+        while (rp < 0) rp += size;
+        const int i = static_cast<int>(rp);
+        const float t = rp - i;
+        const float a = b[i % size], c = b[(i + 1) % size];
+        return a + (c - a) * t;
+    }
+    inline void process(float inL, float inR, float feedback, bool pingpong, float &outL, float &outR) {
+        time += 0.0005f * (target - time);  // glissement doux quand le tempo change
+        const float d = clampf(time, 1.0f, static_cast<float>(size - 2));
+        const float yl = read(bl, d), yr = read(br, d);
+        const float fl = toneL.process(yl) * feedback, fr = toneR.process(yr) * feedback;
+        if (pingpong) {
+            bl[w] = std::tanh(0.5f * (inL + inR) + fr);
+            br[w] = std::tanh(fl);
+        } else {
+            bl[w] = std::tanh(inL + fl);
+            br[w] = std::tanh(inR + fr);
+        }
+        w = (w + 1) % size;
+        outL = yl;
+        outR = yr;
     }
 };
 
