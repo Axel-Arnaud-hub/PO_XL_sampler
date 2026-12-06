@@ -123,6 +123,14 @@ int main(){
     std::vector<float> nb(96000); int nn=sc_render_bass(bp,SC_B_COUNT,48000,0,nb.data(),96000);
     CHECK(nn>9000 && nn<10000,"rendu hors temps réel d'une note");
     sc_set_pad_bass(c,20,nullptr,0); }
+  // --- lot 4 : polyphonie par pad
+  { sc_set_playing(c,0); run(200,peak,bad); int cnt[16];
+    for(int k=0;k<5;k++){ sc_trigger(c,30,1,k,-1); run(1,peak,bad);} sc_pad_voice_counts(c,1,cnt);
+    CHECK(cnt[14]==1,"pad mono : une seule voix");
+    sc_set_pad_poly(c,30,4); for(int k=0;k<6;k++){ sc_trigger(c,30,1,k,-1); run(1,peak,bad);} sc_pad_voice_counts(c,1,cnt);
+    char m[64]; snprintf(m,64,"pad poly 4 : 4 voix (%d)",cnt[14]); CHECK(cnt[14]==4,m);
+    run(400,peak,bad); sc_pad_voice_counts(c,1,cnt); CHECK(cnt[14]==0,"les voix poly s'éteignent");
+    sc_set_pad_poly(c,30,1); }
   sc_destroy(c);
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

@@ -89,6 +89,27 @@ soit sa hauteur. En mode **jouer**, les pads suivent la gamme. Pour le style
 B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
 `docs/SYNTHE-BASSE.md`.
 
+## Polyphonie d'un pad
+
+Dans l'éditeur du pad (onglet « son »), la ligne « voix » choisit combien de
+fois le son peut se superposer : mono (chaque coup coupe le précédent, comme sur
+le PO-33), 2, 4 ou 8 voix. Au-delà, la voix la plus ancienne s'efface en 3 ms.
+Un pad polyphonique affiche une rangée de points en haut (modes sons et mix) :
+un point par voix possible, allumé quand la voix sonne. Pratique pour jouer des
+accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
+
+## Habillage
+
+- DA « Terminal » : noir, cadres fins, angles droits, tout en mono, une seule couleur d'accent. Réglages > Apparence > Thème : sombre, clair (blanc cassé beige) ou auto.
+
+- L'icône de l'appli est ton image avec le bonhomme au centre.
+- Le petit bonhomme de la barre du haut danse sur les temps quand le séquenceur
+  tourne, place parfois un pas spécial (pirouette, headbang, robot, grand écart)
+  et saute sur les grosses crêtes. Au-dessus de 160 BPM, il passe au hakken.
+  À l'arrêt, il cligne des yeux.
+- Retour haptique au contact d'un pad, plus fort quand tu tapes vers le haut du
+  pad (vélocité). Se coupe dans Réglages > Jeu.
+
 ## Réglages
 
 Tempo au dixième, swing, **transposition de tout le projet** (de −12 à +12
@@ -114,9 +135,21 @@ Octave − : transposent tout le mix. Stutter 4 et 3 : boucles hachées. Reverse
 rejoue le dernier temps à l'envers. Filtre LP, Filtre HP, Disto (saturation
 sans repliement), Reverb (envoie tout le mix dans la reverb), Bitcrush.
 
+## Projets
+
+Au lancement : « reprendre » (dernier projet), « + nouveau projet » (avec un nom)
+ou la liste. Appui long sur un projet : renommer, dupliquer, supprimer.
+Dans Réglages > Projet : nom, Enregistrer, Enregistrer sous…, Mes projets.
+Ton ancien projet est rangé sous « mon projet ».
+
+## Import
+
+L'explorateur s'ouvre dans le dossier de l'ancien sample du pad choisi, sinon
+dans le dernier dossier utilisé.
+
 ## Sauvegarde
 
-Le projet se sauvegarde tout seul quelques secondes après chaque modification
+Le projet (Documents/Projets/…) se sauvegarde tout seul quelques secondes après chaque modification
 et quand l'app passe en arrière-plan. Les samples (CAF 32 bits flottants) et le
 fichier `journal.txt` sont visibles dans Fichiers > Sur mon iPhone > Sampler.
 Si quelque chose plante, envoie-moi le contenu de `journal.txt`.
