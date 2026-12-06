@@ -44,6 +44,13 @@ fait respirer la basse avec le kick.
 | **decay / sustain / release** | enveloppe de volume tenue (decay sur off = ancienne courbe) | sustain 100 % = niveau plat, comme dans les exemples |
 | **pre drive** | saturation avant le filtre | le filtre arrondit les harmoniques ajoutées, plus doux que le drive |
 
+## Filtre du pad (section FILTER)
+Le même filtre que sur les samples, après tout le synthé : à gauche passe-bas
+(20 kHz → 30 Hz), à droite passe-haut (20 Hz → 20 kHz), plus la résonance.
+Il s'ajoute au filtre du synthé : pratique pour enlever le sub d'une basse
+(passe-haut) ou l'assombrir sans toucher au preset. Il est pris au début de
+chaque note.
+
 ## Presets calés sur tes exemples
 Mesurés sur le contretemps des trois extraits (fondamentale, poids de chaque harmonique,
 éclat de l'attaque, durée), sans le kick.

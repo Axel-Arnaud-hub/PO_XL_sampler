@@ -41,7 +41,7 @@ int main(){
   int rec=0; for(int s=0;s<16;s++) if(sc_get_step_velocity(c,0,7,s)>0){rec++; CHECK(fabs(sc_get_step_semitones(c,0,7,s)-3)<0.01,"note enregistrée");}
   CHECK(rec==1,"enregistrement live quantifié sur un pas");
   // each fx
-  for(int fx=0;fx<16;fx++){ sc_set_fx(c,fx,1); peak=0; bad=false; run(150,peak,bad); sc_set_fx(c,fx,0); run(20,peak,bad);
+  for(int fx=0;fx<SC_NUM_FX;fx++){ sc_set_fx(c,fx,1); peak=0; bad=false; run(150,peak,bad); sc_set_fx(c,fx,0); run(20,peak,bad);
     char m[64]; snprintf(m,64,"effet %d stable (crête %.2f)",fx,peak); CHECK(!bad && peak<=1.0 && peak>0.01,m); }
   // pattern switch & chain
   sc_set_step(c,1,0,0,1,0); sc_set_pattern(c,1); 
@@ -125,7 +125,7 @@ int main(){
       char msg[96]; snprintf(msg,96,"27 s analysés en %.0f ms (%.1f bpm)",ms,f); CHECK(ms<3000 && fabs(f-140)<1,msg); }
   }
   // slices (pad batterie) : chaque slice joue sa zone
-  for(int fx=0;fx<16;fx++) sc_set_fx(c,fx,0);
+  for(int fx=0;fx<SC_NUM_FX;fx++) sc_set_fx(c,fx,0);
   sc_set_playing(c,0); for(int p=0;p<64;p++){ sc_set_pad_param(c,p,SC_P_FILTER,0);} run(400,peak,bad);
   float st[2]={0.0f,0.5f}; sc_set_pad_kind(c,9,1); sc_set_pad_slices(c,9,st,2); sc_set_pad_sample(c,9,0);
   peak=0; sc_trigger(c,9,1,0,1); run(30,peak,bad);
@@ -329,6 +329,15 @@ int main(){
       snprintf(m,128,"stem chaîne : %d frames (attendu 192000), pattern 1 %.2f, pattern 2 %.2f",nc,p1,p2);
       CHECK(fc==192000 && nc==fc && p1>0.05f && p2>0.05f && sc_pad_has_steps(b,6,0,1),m);
       sc_set_chain(b,nullptr,0); }
+    // mute par pattern : le pad 6 muté sur le pattern 1 seulement
+    { sc_set_step(b,1,6,2,1,0); sc_set_pattern_length(b,1,16);
+      sc_set_pattern_mute(b,0,6,1);
+      int a0=sc_bounce(b,5,2,0,oL.data(),oR.data(),(int)oL.size()); float m0=0; for(int i=12000;i<12600;i++) m0=std::max(m0,fabsf(oL[i]));
+      int a1=sc_bounce(b,5,2,1,oL.data(),oR.data(),(int)oL.size()); float m1=0; for(int i=12000;i<12600;i++) m1=std::max(m1,fabsf(oL[i]));
+      sc_copy_pattern(b,0,2);
+      snprintf(m,128,"mute par pattern : p1 %.3f, p2 %.2f, copié %d",m0,m1,sc_get_pattern_mute(b,2,6));
+      CHECK(a0>0 && a1>0 && m0<0.01f && m1>0.05f && sc_get_pattern_mute(b,2,6)==1 && sc_get_pattern_mute(b,1,6)==0,m);
+      sc_set_pattern_mute(b,0,6,0); sc_set_pattern_mute(b,2,6,0); }
     CHECK(!sc_is_playing(b),"le moteur principal n'est pas lancé par le resample");
     sc_destroy(b); }
   // bus d'effets : convolution exacte, reverb, delay calé, routage, charge
@@ -506,5 +515,80 @@ int main(){
     double d=(after(c)-after(a))/sps;
 snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4)<0.03,m);
     sc_destroy(b); }
+  // filtre LP/HP du pad appliqué au synthé basse
+  { auto hf=[&](float filt, double &energy){
+      auto*b=sc_create(48000); float g[SC_B_COUNT]={0,0,0,0,0,0,20,8000,0,0,100,1,1500,0,0,0,1, 0,0.5f,1,0,0,0,120,0,0,2,0,0,1,0,0,0,0,300,0,0,20};
+      sc_set_pad_bass(b,2,g,SC_B_COUNT); sc_set_pad_param(b,2,SC_P_FILTER,filt); sc_set_playing(b,0);
+      std::vector<float> L(24000),R(24000); sc_trigger(b,2,1,12,-1);
+      for(int p=0;p<24000;p+=256) sc_render(b,&L[p],&R[p],std::min(256,24000-p));
+      double d=0; energy=0; bool fin=true;
+      for(int i=1;i<24000;i++){ d+=(L[i]-L[i-1])*(L[i]-L[i-1]); energy+=L[i]*L[i]; if(!std::isfinite(L[i])) fin=false; }
+      sc_destroy(b); return fin? d : -1.0; };
+    double e0,e1,e2; double h0=hf(0,e0), h1=hf(-0.8f,e1), h2=hf(0.6f,e2);
+    char m[128]; snprintf(m,128,"basse filtrée : brillance %.3g → LP %.3g ; énergie %.3g → HP %.3g",h0/e0,h1/e1,e0,e2);
+    CHECK(h0>0 && h1>0 && h2>0 && h1/e1<0.5*h0/e0 && e2<0.2*e0,m); }
+  // scratch façon PO-33 : va-et-vient sur le dernier bout du master, retour à zéro de vitesse
+  { auto*b=sc_create(48000); int ns=96000; std::vector<float> sn(ns); for(int i=0;i<ns;i++) sn[i]=0.5f*sin(2*M_PI*220*i/48000.0);
+    sc_load_sample(b,0,sn.data(),sn.data(),ns); sc_set_pad_sample(b,0,0); sc_set_tempo(b,120); sc_set_playing(b,1);
+    std::vector<float> L(48000),R(48000); sc_trigger(b,0,1,0,-1);
+    for(int p=0;p<24000;p+=256) sc_render(b,&L[p],&R[p],256);
+    char m[128];
+    for(int fx: {SC_FX_SCRATCH, SC_FX_SCRATCH_FAST}){
+      sc_set_fx(b,fx,1); for(int p=0;p<48000;p+=256) sc_render(b,&L[p],&R[p],std::min(256,48000-p)); sc_set_fx(b,fx,0);
+      // période = 2 pas (12000) ou 1 pas (6000) à 120 BPM ; on cherche les creux (vitesse nulle)
+      int per = fx==SC_FX_SCRATCH? 12000 : 6000; bool fin=true; double pk=0;
+      for(float x: L){ if(!std::isfinite(x)) fin=false; pk=std::max(pk,(double)fabsf(x)); }
+      int dips=0; for(int w=6000; w+per<=48000; w+=per){ float mn=1; for(int i=w-200;i<w+200;i+=50){ float e=0; for(int k=0;k<50;k++) e=std::max(e,fabsf(L[i+k])); mn=std::min(mn,e);} if(mn<0.05f) dips++; }
+      float mid=0; for(int i=6000+per/4-100;i<6000+per/4+100;i++) mid=std::max(mid,fabsf(L[i]));
+      snprintf(m,128,"scratch %d : crête %.2f, %d creux, milieu %.2f",fx,pk,dips,mid);
+      CHECK(fin && pk<1.2 && dips>=2 && mid>0.2,m);
+      for(int p=0;p<4800;p+=256) sc_render(b,&L[p],&R[p],256); }
+    sc_destroy(b); }
+  // repeat : rejoue le dernier temps (4 pas) en boucle
+  { auto*b=sc_create(48000); std::vector<float> click(2000); for(int i=0;i<2000;i++) click[i]=0.8f*expf(-i/300.0f)*sinf(i*0.2f);
+    sc_load_sample(b,0,click.data(),click.data(),2000); sc_set_pad_sample(b,0,0); sc_set_tempo(b,120);
+    sc_set_step(b,0,0,12,1,0); sc_set_playing(b,1); // un coup sur le 4e temps
+    std::vector<float> L(96000),R(96000);
+    for(int p=0;p<96000;p+=256) sc_render(b,&L[p],&R[p],256); // 1 mesure = 96000 à 120 BPM
+    sc_set_fx(b,SC_FX_REPEAT,1); for(int p=0;p<96000;p+=256) sc_render(b,&L[p],&R[p],256); sc_set_fx(b,SC_FX_REPEAT,0);
+    int hits=0, last=-99999; for(int i=0;i<96000;i++) if(fabsf(L[i])>0.3f && i-last>4000){ hits++; last=i; }
+    char m[96]; snprintf(m,96,"repeat 1 temps : %d coups dans la mesure suivante (24000 = 1 temps)",hits);
+    CHECK(hits==4,m); sc_destroy(b); }
+  // tape stop, demi-tempo, ring mod, pompage, reverse sur le synthé basse et le kick
+  { auto mk=[&](){ auto*b=sc_create(48000); int ns=480000; static std::vector<float> sn; sn.assign(ns,0); for(int i=0;i<ns;i++) sn[i]=0.5f*sin(2*M_PI*220*i/48000.0);
+      sc_load_sample(b,0,sn.data(),sn.data(),ns); sc_set_pad_sample(b,0,0); sc_set_tempo(b,120); sc_set_playing(b,1); sc_trigger(b,0,1,0,-1);
+      std::vector<float> L(24000),R(24000); for(int p=0;p<24000;p+=256) sc_render(b,&L[p],&R[p],std::min(256,24000-p)); return b; };
+    auto take=[&](SamplerCore*b,int n){ std::vector<float> L(n),R(n); for(int p=0;p<n;p+=256) sc_render(b,&L[p],&R[p],std::min(256,n-p)); return L; };
+    auto zc=[&](std::vector<float>&L,int a,int z){ int c=0; for(int i=a+1;i<z;i++) if((L[i-1]<0)!=(L[i]<0)) c++; return c*48000.0/(2.0*(z-a)); };
+    auto pk=[&](std::vector<float>&L,int a,int z){ float m=0; for(int i=a;i<z;i++) m=std::max(m,fabsf(L[i])); return m; };
+    char m[128];
+    { auto*b=mk(); sc_set_fx(b,SC_FX_TAPE_STOP,1); auto L=take(b,48000); // ~4 pas = 24000
+      double f0=zc(L,500,3000), f1=zc(L,12000,15000); float end=pk(L,30000,48000);
+      snprintf(m,128,"tape stop : %.0f Hz → %.0f Hz puis silence (%.3f)",f0,f1,end); CHECK(f0>200 && f1<0.7*f0 && end<0.01,m); sc_destroy(b); }
+    { auto*b=mk(); sc_set_fx(b,SC_FX_HALF_SPEED,1); auto L=take(b,48000); double f=zc(L,2000,20000);
+      snprintf(m,128,"demi-tempo : 220 Hz joué à %.0f Hz",f); CHECK(f>100 && f<120,m); sc_destroy(b); }
+    { auto*b=mk(); sc_set_fx(b,SC_FX_RING_MOD,1); auto L=take(b,24000); double f=zc(L,2000,20000);
+      snprintf(m,128,"ring mod : passages à zéro %.0f Hz (sinus 220 Hz)",f); CHECK(fabs(f-220)>30 && pk(L,2000,20000)>0.2,m); sc_destroy(b); }
+    { auto*b=mk(); take(b,6000-(24000%6000)); sc_set_fx(b,SC_FX_PUMP,1); auto L=take(b,48000);
+      // à 120 BPM un temps = 24000 ; on compare le début et la fin de chaque temps, quel que soit le calage
+      float lo=1,hi=0; for(int w=0;w+2400<=48000;w+=2400){ float v=pk(L,w,w+2400); lo=std::min(lo,v); hi=std::max(hi,v);} 
+      snprintf(m,128,"pompage : creux %.2f, plein %.2f",lo,hi); CHECK(lo<0.25f && hi>0.45f,m); sc_destroy(b); }
+    { auto*b=sc_create(48000); float g[SC_B_COUNT]={0,0,0,0,0,0,20,8000,0,0,100,1,400,0.6f,0,0,1, 0,0.5f,1,0,0,0,0,0,0,2,0,0,1,0,0,0,0,300,0,0,20};
+      sc_set_pad_bass(b,2,g,SC_B_COUNT); sc_set_playing(b,0); sc_set_fx(b,SC_FX_REVERSE,1); sc_trigger(b,2,1,12,-1);
+      std::vector<float> L(24000),R(24000); for(int p=0;p<24000;p+=256) sc_render(b,&L[p],&R[p],std::min(256,24000-p));
+      float e=pk(L,0,2000), late=0; int at=0; for(int i=0;i<24000;i++) if(fabsf(L[i])>late){ late=fabsf(L[i]); at=i; }
+      snprintf(m,128,"basse à l'envers : début %.2f, crête %.2f à %d",e,late,at); CHECK(late>0.1 && e<0.6f*late && at>4000,m);
+      sc_set_fx(b,SC_FX_REVERSE,0); sc_destroy(b); }
+    { auto*b=mk(); sc_set_fx(b,SC_FX_PITCH_DIVE,1); auto L=take(b,96000); double f0=zc(L,1000,4000), f1=zc(L,60000,90000);
+      snprintf(m,128,"pitch dive : %.0f Hz → %.0f Hz (une octave)",f0,f1); CHECK(f0>180 && f1>95 && f1<125,m); sc_destroy(b); }
+    { std::vector<float> k(48000*3); float kp[SC_K_COUNT]={62,48,26,700,0.85f,0.6f,3,0.95f,0.66f,0.8f};
+      int nk=sc_render_kick(kp,SC_K_COUNT,48000,k.data(),(int)k.size());
+      auto*b=sc_create(48000); sc_load_sample(b,0,k.data(),k.data(),nk); sc_set_pad_sample(b,5,0); sc_set_playing(b,0);
+      sc_set_fx(b,SC_FX_REVERSE,1); sc_trigger(b,5,1,0,-1); std::vector<float> L(nk+4800),R(nk+4800);
+      for(int p=0;p<(int)L.size();p+=256) sc_render(b,&L[p],&R[p],std::min(256,(int)L.size()-p));
+      auto corr=[&](bool rev){ double best=-1; for(int lag=-400;lag<=400;lag+=2){ double xy=0,xx=0,yy=0; for(int i=2000;i<nk-2000;i+=3){ double x=L[i], y=k[rev? nk-1-i+lag : i+lag]; xy+=x*y; xx+=x*x; yy+=y*y; } best=std::max(best,xy/std::sqrt(xx*yy+1e-12)); } return best; };
+      double cr=corr(true), cf=corr(false);
+      snprintf(m,128,"kick à l'envers : ressemblance au kick retourné %.2f, à l'endroit %.2f",cr,cf); CHECK(cr>0.95,m); sc_destroy(b); }
+  }
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

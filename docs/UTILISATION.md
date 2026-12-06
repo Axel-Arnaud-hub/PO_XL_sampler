@@ -14,7 +14,7 @@ ce que font les pads, celui du dessous choisit la banque (A à D, soit 64 pads).
 | **jouer** | joue le son choisi : 16 notes de la gamme (son mélodique) ou ses 16 chops (son batterie) |
 | **pas** | allume ou éteint un pas. Le pas prend la note active : dernière note jouée en mode jouer ou réglée sur un pas tenu |
 | **fx** | active un effet tant que le doigt reste posé |
-| **mix** | mute, ou solo si « solo » est allumé. L'onde du master sur un pas s'affiche au-dessus |
+| **mix** | mute du pad sur le pattern affiché seulement (chaque pattern a ses mutes, copiés avec « copy pN »), ou solo si « solo » est allumé. L'onde du master sur un pas s'affiche au-dessus |
 | **pat** | choisit le pattern, ou construit une chaîne si « chaîne » est allumé |
 
 ## Sons mélodiques et sons batterie
@@ -164,6 +164,9 @@ B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
   allumés ensuite la prennent. Elle s'affiche à côté de la banque (♪ C3, chop 2).
 - Menu `N/M pas ▾` : longueur de la séquence du pad choisi (3 à 64 pas). Chaque
   pad boucle sur sa longueur ; le pattern dure autant que la plus longue.
+- Même menu, « copy track → pattern » : copie la séquence du pad choisi (pas,
+  notes, réglages des pas, longueur) vers un autre pattern. Les autres pads de ce
+  pattern ne bougent pas.
 
 ## Enregistrement live
 
@@ -213,7 +216,7 @@ du doigt, réglages du sampling.
 - Le tempo (au dixième près) et le swing se règlent dans **Réglages**, ou en
   touchant le BPM en haut à droite.
 
-## Les 16 effets punch-in
+## Les effets punch-in
 
 Loop 16, Loop 12, Loop short, Loop shorter : rejouent en boucle le dernier
 morceau du son (1/16, 1/12, 1/32, 1/64 de mesure). Unison et Unison low :
@@ -224,7 +227,24 @@ Stutter 4 et 3 : boucles hachées. Reverse : chaque son déclenché pendant
 l'effet joue à l'envers. Filtre LP, Filtre HP, Disto (saturation
 sans repliement), Reverb (envoie tout le mix dans la reverb), Bitcrush.
 
-**Intensité au doigt** (filtre lp, filtre hp, disto, reverb, bitcrush) : tiens le
+Scratch et Scratch fast, comme sur le PO-33 : le dernier bout du son est
+« gratté » en avant puis en arrière, une fois tous les 2 pas (scratch) ou à
+chaque pas (scratch fast). Repeat : rejoue en boucle le dernier temps
+(4 pas, un coup de kick en four on the floor).
+Tape stop : le son ralentit jusqu'à l'arrêt, comme une platine qu'on coupe.
+Ring mod : son métallique (modulation en anneau). Pump : pompage façon
+sidechain sur chaque temps, même sans kick. Half speed : demi-tempo, chaque
+temps est rejoué sur deux, une octave plus bas. Pitch dive : la hauteur
+plonge sur 2 temps puis reste en bas tant que le pad est tenu.
+Reverse marche aussi sur le synthé basse et le kick.
+
+**Choisir les effets de la grille** : bouton « edit » au-dessus de « no fx »,
+puis touche une case et choisis l'effet (« · » = déjà sur la grille, « empty »
+vide la case). Re-touche « edit » pour jouer. La grille est gardée avec le
+projet ; les effets déjà enregistrés sur les pas restent, même s'ils ne sont
+plus sur la grille.
+
+**Intensité au doigt** (filtre lp, filtre hp, disto, reverb, bitcrush, tape stop, ring mod, pump, pitch dive) : tiens le
 pad et glisse vers le haut ou le bas. Une jauge remplit le pad et affiche la
 valeur (0 à 100).
 - filtre lp : vers le haut, il s'ouvre ; vers le bas, il se ferme (60 Hz à 18 kHz) ;
@@ -232,6 +252,10 @@ valeur (0 à 100).
 - disto : drive de ×1,5 à ×24, volume compensé ;
 - reverb : quantité envoyée dans la reverb ;
 - bitcrush : de 11 bits à 22 kHz jusqu'à 2 bits à 2 kHz.
+- tape stop : durée de l'arrêt, de 1 à 8 pas ;
+- ring mod : fréquence, de 30 Hz à 1,9 kHz ;
+- pump : profondeur du pompage ;
+- pitch dive : profondeur, de 1 à 24 demi-tons (50 = une octave).
 L'intensité est gardée pour le prochain appui et sauvée avec le projet. Avec ●
 armé, elle s'enregistre sur chaque pas avec l'effet : un balayage de filtre
 se rejoue à chaque tour.
