@@ -40,6 +40,7 @@ private struct SampleInfo {
 /// l'écran (boutons, menus) n'est plus perturbé pendant la lecture.
 final class LiveState: ObservableObject {
     @Published var currentStep = -1
+    @Published var trackStep = -1   // pas en cours de la séquence du pad choisi
     @Published var playingPattern = 0
     @Published var activeMask: UInt32 = 0
     @Published var voiceCounts = [Int](repeating: 0, count: 16)  // voix qui sonnent, par pad de la banque
@@ -57,6 +58,8 @@ final class AppState: ObservableObject {
     @Published var project = Project()
     @Published private(set) var projectID: String?   // dossier du projet ouvert
     @Published var showHome = true                     // écran d'accueil au lancement
+    @Published var editingStep: StepRef?               // appui long sur un pas
+    @Published var noFxHeld = false
     @Published var bank = 0
     @Published var selectedPad = 0          // 0..63
     @Published var mode: PadMode = .sounds
@@ -121,6 +124,8 @@ final class AppState: ObservableObject {
     private func tick() {
         let step = Int(sc_get_step(core))
         if step != live.currentStep { live.currentStep = step }
+        let ts = Int(sc_get_track_step(core, Int32(selectedPad)))
+        if ts != live.trackStep { live.trackStep = ts }
         let pat = Int(sc_get_pattern(core))
         if pat != live.playingPattern { live.playingPattern = pat }
         let mask = UInt32(sc_active_pads(core, Int32(bank)))
@@ -176,6 +181,10 @@ final class AppState: ObservableObject {
 
     func padDown(_ index: Int, velocity: Float) {
         let vel = velocityByPosition ? velocity : 1
+        // ● armé à l'arrêt : le premier coup lance la lecture et s'enregistre sur le pas 1
+        if liveRecord && !isPlaying && !samplingArmed && (mode == .sounds || mode == .play || mode == .fx) {
+            togglePlay()
+        }
         switch mode {
         case .sounds:
             let pad = padIndex(index)
@@ -384,6 +393,27 @@ final class AppState: ObservableObject {
         sc_set_playing(core, isPlaying ? 1 : 0)
     }
 
+    /// Bouton stop : arrête la lecture et coupe tous les sons.
+    func stopAll() {
+        if isPlaying {
+            isPlaying = false
+            sc_set_playing(core, 0)
+        }
+        releaseAllFx()
+        sc_stop_all(core)
+    }
+
+    func setNoFx(_ on: Bool) {
+        noFxHeld = on
+        sc_set_no_fx(core, on ? 1 : 0)
+    }
+
+    func clearFxAutomation() {
+        sc_clear_fx_automation(core, Int32(pattern))
+        message = "effets du pattern effacés"
+        markDirty()
+    }
+
     func setLiveRecord(_ on: Bool) {
         liveRecord = on
         sc_set_recording(core, on ? 1 : 0)
@@ -436,7 +466,7 @@ final class AppState: ObservableObject {
 
     /// Allume un pas avec la dernière note ou slice jouée en mode Jouer.
     func toggleStep(_ step: Int) {
-        guard step < patternLength else { return }
+        guard step < trackLength else { return }
         let on = stepVelocity(pad: selectedPad, step: step) > 0
         sc_set_step(core, Int32(pattern), Int32(selectedPad), Int32(step), on ? 0 : 1,
                     Float(lastVariation[selectedPad]))
@@ -446,11 +476,65 @@ final class AppState: ObservableObject {
 
     var patternLength: Int { Int(sc_get_pattern_length(core, Int32(pattern))) }
 
-    func setPatternLength(_ steps: Int) {
-        sc_set_pattern_length(core, Int32(pattern), Int32(steps))
+    /// Longueur de la séquence du pad choisi dans le pattern affiché.
+    var trackLength: Int { Int(sc_get_track_length(core, Int32(pattern), Int32(selectedPad))) }
+
+    /// Fixe la longueur de la séquence du pad choisi. Le pattern dure autant que sa plus longue séquence.
+    func setTrackLength(_ steps: Int) {
+        let p = Int32(pattern)
+        // les pads restés « par défaut » gardent leur longueur actuelle
+        for pad in 0..<Layout.pads {
+            sc_set_track_length(core, p, Int32(pad), sc_get_track_length(core, p, Int32(pad)))
+        }
+        sc_set_track_length(core, p, Int32(selectedPad), Int32(steps))
+        let longest = (0..<Layout.pads).map { Int(sc_get_track_length(core, p, Int32($0))) }.max() ?? steps
+        sc_set_pattern_length(core, p, Int32(longest))
         if page * 16 >= steps { page = 0 }
         stepsVersion &+= 1
         markDirty()
+    }
+
+    // MARK: - Réglages d'un pas (appui long)
+
+    struct StepRef: Identifiable, Equatable {
+        let pattern: Int
+        let pad: Int
+        let step: Int
+        var id: String { "\(pattern)-\(pad)-\(step)" }
+    }
+
+    func longPressStep(_ index: Int) {
+        let step = page * Layout.padsPerBank + index
+        guard step < trackLength else { return }
+        if stepVelocity(pad: selectedPad, step: step) == 0 {
+            sc_set_step(core, Int32(pattern), Int32(selectedPad), Int32(step), 1, Float(lastVariation[selectedPad]))
+            stepsVersion &+= 1
+            markDirty()
+        }
+        editingStep = StepRef(pattern: pattern, pad: selectedPad, step: step)
+    }
+
+    func stepDetail(_ r: StepRef) -> (note: Int, velocity: Float, start: Float, end: Float, retrig: Int) {
+        let (p, pad, s) = (Int32(r.pattern), Int32(r.pad), Int32(r.step))
+        return (Int(sc_get_step_semitones(core, p, pad, s)), sc_get_step_velocity(core, p, pad, s),
+                sc_get_step_start(core, p, pad, s), sc_get_step_end(core, p, pad, s),
+                Int(sc_get_step_retrigger(core, p, pad, s)))
+    }
+
+    func setStepDetail(_ r: StepRef, note: Int, velocity: Float, start: Float, end: Float, retrig: Int) {
+        let (p, pad, s) = (Int32(r.pattern), Int32(r.pad), Int32(r.step))
+        sc_set_step(core, p, pad, s, velocity, Float(note))
+        sc_set_step_detail(core, p, pad, s, start, end, Int32(retrig))
+        stepsVersion &+= 1
+        markDirty()
+    }
+
+    /// Écoute le pas tel qu'il est réglé.
+    func auditionStep(_ r: StepRef) {
+        let d = stepDetail(r)
+        let drum = project.pads[r.pad].kind == .drum
+        // les réglages de début et fin ne passent que par le séquenceur : on écoute la note ou le chop
+        sc_trigger(core, Int32(r.pad), max(0.05, d.velocity), drum ? 0 : Float(d.note), drum ? Int32(d.note) : -1)
     }
 
     func clearPattern() {
@@ -472,7 +556,7 @@ final class AppState: ObservableObject {
     }
 
     func trackHasSteps(_ pad: Int) -> Bool {
-        let len = patternLength
+        let len = Int(sc_get_track_length(core, Int32(pattern), Int32(pad)))
         for s in 0..<len where stepVelocity(pad: pad, step: s) > 0 { return true }
         return false
     }
@@ -742,11 +826,22 @@ final class AppState: ObservableObject {
                 for s in 0..<Layout.maxSteps {
                     let v = sc_get_step_velocity(core, Int32(p), Int32(pad), Int32(s))
                     if v > 0 {
-                        let note = sc_get_step_semitones(core, Int32(p), Int32(pad), Int32(s))
-                        steps.append(StepData(pattern: p, pad: pad, step: s, velocity: v, note: note))
+                        let (pp, pd, ss) = (Int32(p), Int32(pad), Int32(s))
+                        let note = sc_get_step_semitones(core, pp, pd, ss)
+                        let st = sc_get_step_start(core, pp, pd, ss), en = sc_get_step_end(core, pp, pd, ss)
+                        let rt = Int(sc_get_step_retrigger(core, pp, pd, ss))
+                        steps.append(StepData(pattern: p, pad: pad, step: s, velocity: v, note: note,
+                                              start: st >= 0 ? st : nil, end: en >= 0 ? en : nil,
+                                              retrig: rt > 1 ? rt : nil))
                     }
                 }
             }
+        }
+        project.trackLengths = (0..<Layout.patterns).map { p in
+            (0..<Layout.pads).map { Int(sc_get_track_length(core, Int32(p), Int32($0))) }
+        }
+        project.fxAutomation = (0..<Layout.patterns).map { p in
+            (0..<Layout.maxSteps).map { Int(sc_get_fx_automation(core, Int32(p), Int32($0))) }
         }
         var snapshot = project
         snapshot.steps = steps
@@ -789,6 +884,20 @@ final class AppState: ObservableObject {
         for p in 0..<Layout.patterns { sc_set_pattern_length(core, Int32(p), Int32(project.patternLengths[p])) }
         for s in project.steps {
             sc_set_step(core, Int32(s.pattern), Int32(s.pad), Int32(s.step), s.velocity, s.note)
+            if s.start != nil || s.end != nil || s.retrig != nil {
+                sc_set_step_detail(core, Int32(s.pattern), Int32(s.pad), Int32(s.step), s.start ?? -1, s.end ?? -1,
+                                   Int32(s.retrig ?? 0))
+            }
+        }
+        for (p, row) in project.trackLengths.prefix(Layout.patterns).enumerated() {
+            for (pad, len) in row.prefix(Layout.pads).enumerated() {
+                sc_set_track_length(core, Int32(p), Int32(pad), Int32(len))
+            }
+        }
+        for (p, row) in project.fxAutomation.prefix(Layout.patterns).enumerated() {
+            for (s, mask) in row.prefix(Layout.maxSteps).enumerated() {
+                sc_set_fx_automation(core, Int32(p), Int32(s), Int32(mask))
+            }
         }
         project.steps = []
         sc_set_tempo(core, project.tempo)
@@ -808,6 +917,7 @@ final class AppState: ObservableObject {
         for p in 0..<Layout.patterns {
             sc_clear_pattern(core, Int32(p))
             sc_set_pattern_length(core, Int32(p), 16)
+            for pad in 0..<Layout.pads { sc_set_track_length(core, Int32(p), Int32(pad), 0) }
         }
         project = Project()
         for pad in 0..<Layout.pads { apply(pad) }

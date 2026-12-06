@@ -5,9 +5,13 @@ struct TopBarView: View {
     @Binding var showSettings: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            roundButton(icon: state.isPlaying ? "stop.fill" : "play.fill", on: state.isPlaying) {
+        HStack(spacing: 6) {
+            roundButton(icon: state.isPlaying ? "pause.fill" : "play.fill", on: state.isPlaying) {
                 state.togglePlay()
+            }
+            // stop : arrête la lecture et coupe tous les sons (sample long, boucle…)
+            roundButton(icon: "stop.fill", on: false) {
+                state.stopAll()
             }
             roundButton(icon: "circle.fill", on: state.liveRecord, onColor: .red) {
                 state.setLiveRecord(!state.liveRecord)
@@ -42,7 +46,7 @@ struct TopBarView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
-                .frame(width: 44, height: 44)
+                .frame(width: 40, height: 44)
                 .foregroundStyle(on ? Theme.onAccent : Theme.text)
                 .background(on ? (onColor ?? state.accent.color) : Theme.background)
                 .termBox(on ? (onColor ?? state.accent.color) : Theme.lineStrong)

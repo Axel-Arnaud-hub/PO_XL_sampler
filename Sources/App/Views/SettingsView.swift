@@ -1,9 +1,11 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var askSaveAs = false
+    @State private var savedNote: String?
     @State private var saveAsName = ""
 
     private var tempo: Binding<Float> {
@@ -138,9 +140,17 @@ struct SettingsView: View {
                 Section("Projet") {
                     TextField("nom", text: Binding(get: { state.project.name },
                                                    set: { state.project.name = $0; state.markDirty() }))
-                    Button("Enregistrer") {
+                    Button {
                         state.renameProject(state.project.name)
-                        state.message = "enregistré : \(state.project.name)"
+                        confirmSaved("enregistré")
+                    } label: {
+                        HStack {
+                            Text("Enregistrer")
+                            Spacer()
+                            if let savedNote {
+                                Text("✓ " + savedNote).foregroundStyle(state.accent.color)
+                            }
+                        }
                     }
                     Button("Enregistrer sous…") {
                         saveAsName = state.project.name + " v2"
@@ -166,8 +176,23 @@ struct SettingsView: View {
             .alert("Enregistrer sous", isPresented: $askSaveAs) {
                 TextField("nom", text: $saveAsName)
                 Button("Annuler", role: .cancel) {}
-                Button("OK") { state.saveAs(saveAsName) }
+                Button("OK") {
+                    state.saveAs(saveAsName)
+                    confirmSaved("copie : " + state.project.name)
+                }
             }
+        }
+    }
+
+    /// Retour visible et haptique après une sauvegarde.
+    private func confirmSaved(_ text: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        savedNote = text + " · " + f.string(from: Date())
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            savedNote = nil
         }
     }
 }

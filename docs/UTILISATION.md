@@ -100,6 +100,21 @@ B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
   forme d'onde règlent début et fin. « tenue » : doigt (tant que le pad est
   tenu) ou 1 à 16 pas. Au séquenceur, « doigt » = 16 pas.
 
+## Mode pas
+
+- Tap sur un pas : allumé / éteint. **Appui long** : réglages du pas (note ou
+  chop, vélocité, début et fin du sample propres au pas, retrig ×2 à ×8).
+- Menu `N/M pas ▾` : longueur de la séquence du pad choisi (3 à 64 pas). Chaque
+  pad boucle sur sa longueur ; le pattern dure autant que la plus longue.
+
+## Enregistrement live
+
+- ● armé : jouer, sons ou fx s'enregistrent. À l'arrêt, le premier coup lance
+  la lecture et tombe sur le pas 1.
+- Mode fx : les effets tenus s'enregistrent et rejouent à chaque tour.
+  « no fx » (maintenir) coupe tout et efface les effets des pas touchés.
+- ■ (à côté de ▶) : arrête la lecture et coupe tous les sons.
+
 ## Polyphonie d'un pad
 
 Dans l'éditeur du pad (onglet « son »), la ligne « voix » choisit combien de
@@ -167,7 +182,7 @@ Si quelque chose plante, envoie-moi le contenu de `journal.txt`.
 
 ## Pas encore dans cette version
 
-Parameter locks, probabilité et micro-timing, mode chanson
+Probabilité et micro-timing, mode chanson
 éditable, export WAV et stems pour FL Studio,
 interpolation sinc (la lecture utilise pour l'instant une interpolation de
 Hermite à 4 points), mètre LUFS.

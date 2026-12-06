@@ -10,7 +10,7 @@ struct ContextBarView: View {
             case .sounds: soundsBar
             case .play: playBar
             case .steps: stepsBar
-            case .fx: caption("> maintiens un effet")
+            case .fx: fxBar
             case .mix: mixBar
             case .patterns: patternsBar
             }
@@ -61,20 +61,23 @@ struct ContextBarView: View {
             HStack(spacing: 6) {
                 BankPicker()
                 Spacer()
-                if state.patternLength > 16 {
-                    ForEach(0..<((state.patternLength + 15) / 16), id: \.self) { p in
+                if state.trackLength > 16 {
+                    ForEach(0..<((state.trackLength + 15) / 16), id: \.self) { p in
                         PillButton(title: "\(p + 1)", on: state.page == p, accent: accent) { state.page = p }
                     }
                 }
                 Menu {
-                    ForEach([8, 12, 16, 24, 32, 48, 64], id: \.self) { n in
-                        Button("\(n) pas") { state.setPatternLength(n) }
+                    Section("longueur du pad \(state.padLabel(state.selectedPad).lowercased())") {
+                        ForEach([3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64], id: \.self) { n in
+                            Button("\(n) pas") { state.setTrackLength(n) }
+                        }
                     }
                     Divider()
                     Button("effacer la piste", role: .destructive) { state.clearTrack() }
+                    Button("effacer les fx", role: .destructive) { state.clearFxAutomation() }
                     Button("effacer le pattern", role: .destructive) { state.clearPattern() }
                 } label: {
-                    Text("\(state.patternLength) pas ▾")
+                    Text("\(state.trackLength)/\(state.patternLength) pas ▾")
                         .font(Theme.mono(11, .medium))
                         .padding(.horizontal, 10)
                         .frame(height: 28)
@@ -87,6 +90,25 @@ struct ContextBarView: View {
                 Text("p\(state.pattern + 1)").font(Theme.mono(11, .semibold)).foregroundStyle(accent)
                 selectedTitle
             }
+        }
+    }
+
+    /// Mode fx : « no fx » tenu coupe tout (et s'enregistre avec ●), comme sur le PO-33.
+    private var fxBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(state.noFxHeld ? "no fx" : "no fx · maintenir")
+                .font(Theme.mono(13, .heavy))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(state.noFxHeld ? Theme.onAccent : Theme.text)
+                .background(state.noFxHeld ? accent : Theme.background)
+                .termBox(state.noFxHeld ? accent : Theme.lineStrong)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in if !state.noFxHeld { state.setNoFx(true) } }
+                        .onEnded { _ in state.setNoFx(false) }
+                )
+            caption(state.liveRecord ? "● les fx tenus s'enregistrent" : "> maintiens un effet")
         }
     }
 

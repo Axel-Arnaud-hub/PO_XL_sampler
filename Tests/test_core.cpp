@@ -180,6 +180,47 @@ int main(){
     CHECK(alive==800&&!b3,"stretch + boucle tenue");
     sc_release(c,P,0,-1); run(100,peak,bad);
     sc_set_pad_param(c,P,SC_P_LOOP,0); sc_set_pad_param(c,P,SC_P_MODE,0); }
+  // --- lot 9 : longueur par pad, réglages par pas, retrigger
+  { sc_set_playing(c,0); run(50,peak,bad);
+    for(int p=0;p<16;p++) sc_clear_pattern(c,p);
+    sc_set_pad_param(c,40,SC_P_LOOP,0); sc_set_pad_param(c,40,SC_P_MODE,0);
+    sc_set_pattern(c,0); sc_set_pattern_length(c,0,16); sc_set_tempo(c,120);
+    // pad 41 : séquence de 3 pas, un coup sur le pas 0 ; pad 42 : 4 pas
+    sc_set_pad_sample(c,41,3); sc_set_pad_sample(c,42,3);
+    sc_set_track_length(c,0,41,3); sc_set_step(c,0,41,0,1,0);
+    sc_set_track_length(c,0,42,4); sc_set_step(c,0,42,0,1,0);
+    CHECK(sc_get_track_length(c,0,41)==3 && sc_get_track_length(c,0,40)==16,"longueurs par pad");
+    // 16 pas à 120 = 2 s ; on compte les départs de voix du pad 41 via le pas local
+    int hits41=0, hits42=0, last41=-1, last42=-1; sc_set_playing(c,1);
+    for(int b=0;b<375;b++){ sc_render(c,ol.data(),orr.data(),256); int t1=sc_get_track_step(c,41), t2=sc_get_track_step(c,42);
+      if(t1!=last41){ if(t1==0) hits41++; last41=t1;} if(t2!=last42){ if(t2==0) hits42++; last42=t2;} }
+    char m[96]; snprintf(m,96,"polymétrie sur 16 pas : pad 3 pas joue %d fois, pad 4 pas %d fois",hits41,hits42);
+    CHECK(hits41==6 && hits42==4,m);
+    sc_set_playing(c,0); run(20,peak,bad);
+    // retrigger x4 sur un pas : 4 départs de voix en un pas
+    sc_clear_pattern(c,0); sc_set_pad_param(c,43,SC_P_RELEASE,1); sc_set_pad_sample(c,43,3);
+    sc_set_step(c,0,43,0,1,0); sc_set_step_detail(c,0,43,0,0.1f,0.102f,4);
+    CHECK(sc_get_step_retrigger(c,0,43,0)==4 && fabs(sc_get_step_start(c,0,43,0)-0.1f)<0.005f,"réglages du pas relus");
+    sc_set_playing(c,1); int starts=0; bool was=false;
+    for(int b=0;b<100;b++){ sc_render(c,ol.data(),orr.data(),64); bool on=sc_active_pads(c,2)&(1u<<11); if(on&&!was) starts++; was=on; }
+    snprintf(m,96,"retrigger x4 : %d départs",starts); CHECK(starts==4,m);
+    sc_set_playing(c,0); run(20,peak,bad);
+    // enregistrement live au tout début : pas de double déclenchement
+    sc_clear_pattern(c,0); sc_set_recording(c,1); sc_set_playing(c,1); sc_trigger(c,44,1,0,-1); sc_set_pad_sample(c,44,3);
+    sc_render(c,ol.data(),orr.data(),256); sc_set_recording(c,0);
+    CHECK(sc_get_step_velocity(c,0,44,0)>0,"enregistré au pas 1 dès le départ");
+    sc_set_playing(c,0); run(20,peak,bad);
+    // effets enregistrés : tenus pendant 4 pas avec ● armé, puis rejoués au tour suivant
+    sc_clear_pattern(c,0); sc_set_pattern_length(c,0,8); sc_set_recording(c,1); sc_set_playing(c,1);
+    sc_set_fx(c,SC_FX_LOWPASS,1); for(int b=0;b<94;b++) sc_render(c,ol.data(),orr.data(),256); sc_set_fx(c,SC_FX_LOWPASS,0); sc_set_recording(c,0);
+    int rec=0; for(int st=0;st<8;st++) if(sc_get_fx_automation(c,0,st)&(1<<SC_FX_LOWPASS)) rec++;
+    snprintf(m,96,"effet enregistré sur %d pas",rec); CHECK(rec>=3&&rec<=5,m);
+    sc_set_recording(c,1); sc_set_no_fx(c,1); for(int b=0;b<200;b++) sc_render(c,ol.data(),orr.data(),256); sc_set_no_fx(c,0); sc_set_recording(c,0);
+    rec=0; for(int st=0;st<8;st++) if(sc_get_fx_automation(c,0,st)) rec++; CHECK(rec==0,"no fx efface l'automation");
+    // bouton stop : tout se tait
+    sc_set_playing(c,0); for(int p=0;p<8;p++) sc_trigger(c,p,1,0,-1); run(4,peak,bad); sc_stop_all(c); run(4,peak,bad);
+    CHECK(sc_active_pads(c,0)==0,"stop coupe tous les sons");
+    sc_set_pattern_length(c,0,16); }
   sc_destroy(c);
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

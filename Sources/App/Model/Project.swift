@@ -232,6 +232,9 @@ struct StepData: Codable {
     var step: Int
     var velocity: Float
     var note: Float
+    var start: Float?    // réglages du pas (appui long) : nil = ceux du pad
+    var end: Float?
+    var retrig: Int?
 }
 
 struct Project: Codable {
@@ -252,6 +255,8 @@ struct Project: Codable {
     var steps: [StepData] = []
     var patternLengths = [Int](repeating: 16, count: Layout.patterns)
     var chain: [Int] = []
+    var trackLengths: [[Int]] = []      // [pattern][pad], vide = 16 partout
+    var fxAutomation: [[Int]] = []      // [pattern][pas] masque des effets enregistrés
 
     init() {}
 
@@ -279,5 +284,7 @@ struct Project: Codable {
         while lengths.count < Layout.patterns { lengths.append(16) }
         patternLengths = Array(lengths.prefix(Layout.patterns))
         chain = try c.decodeIfPresent([Int].self, forKey: .chain) ?? []
+        trackLengths = (try? c.decodeIfPresent([[Int]].self, forKey: .trackLengths)) ?? []
+        fxAutomation = (try? c.decodeIfPresent([[Int]].self, forKey: .fxAutomation)) ?? []
     }
 }

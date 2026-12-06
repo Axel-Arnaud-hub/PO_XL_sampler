@@ -148,10 +148,31 @@ int sc_get_pattern_length(SamplerCore *core, int pattern);
 void sc_set_step(SamplerCore *core, int pattern, int pad, int step, float velocity, float semitones);
 float sc_get_step_velocity(SamplerCore *core, int pattern, int pad, int step);
 float sc_get_step_semitones(SamplerCore *core, int pattern, int pad, int step);
+// Réglages d'un pas (appui long en mode pas) : début et fin du sample (0..1, -1 = réglage du pad),
+// retrigger 0/1 = une fois, 2..8 = répété dans la durée du pas.
+void sc_set_step_detail(SamplerCore *core, int pattern, int pad, int step, float start, float end, int retrigger);
+float sc_get_step_start(SamplerCore *core, int pattern, int pad, int step);
+float sc_get_step_end(SamplerCore *core, int pattern, int pad, int step);
+int sc_get_step_retrigger(SamplerCore *core, int pattern, int pad, int step);
+// Longueur de la séquence d'un pad dans un pattern (0 = longueur du pattern). Les pads bouclent chacun
+// sur leur longueur (polymétrie) ; le pattern passe au suivant après sa propre longueur.
+void sc_set_track_length(SamplerCore *core, int pattern, int pad, int steps);
+int sc_get_track_length(SamplerCore *core, int pattern, int pad);
+// Pas en cours de la séquence d'un pad (-1 à l'arrêt).
+int sc_get_track_step(SamplerCore *core, int pad);
 void sc_clear_pattern(SamplerCore *core, int pattern);
 void sc_copy_pattern(SamplerCore *core, int from, int to);
 
 // --- Effets ---------------------------------------------------------------
+// Bouton « no fx » (comme sur le PO-33) : tant qu'il est tenu, aucun effet ; avec ● armé, efface les effets des pas.
+void sc_set_no_fx(SamplerCore *core, int on);
+// Bouton stop : coupe tous les sons en cours (fondu de 5 ms).
+void sc_stop_all(SamplerCore *core);
+// Automation des effets punch-in : masque des effets (bit = SC_FX_*) par pas du pattern.
+// Avec l'enregistrement armé et la lecture en cours, les effets tenus s'écrivent sur les pas.
+void sc_clear_fx_automation(SamplerCore *core, int pattern);
+int sc_get_fx_automation(SamplerCore *core, int pattern, int step);
+void sc_set_fx_automation(SamplerCore *core, int pattern, int step, int mask);
 void sc_set_fx(SamplerCore *core, int fx, int on);
 
 // --- Audio ----------------------------------------------------------------

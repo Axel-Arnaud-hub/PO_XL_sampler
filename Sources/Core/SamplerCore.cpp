@@ -189,6 +189,30 @@ struct SamplerCore {
     // pas : vélocité 0..255 (0 = éteint) et transposition en demi-tons
     std::vector<std::atomic<uint8_t>> stepVel;
     std::vector<std::atomic<int8_t>> stepNote;
+    // réglages par pas : début et fin du sample (0 = réglage du pad, sinon 1..255 → 0..1), retrigger (0/1 = une fois)
+    std::vector<std::atomic<uint8_t>> stepStart, stepEnd, stepRetrig;
+    // longueur de la séquence de chaque pad, par pattern (0 = longueur du pattern)
+    std::vector<std::atomic<int>> trackLength;
+    std::array<std::atomic<int>, SC_NUM_PADS> trackStepNow{};
+    int absStep = 0;  // pas écoulés depuis le début du pattern, sans retour à 0 quand il boucle
+    struct Retrig {
+        int left = 0;
+        double interval = 0, countdown = 0;
+        float vel = 0, note = 0, s0 = -1, s1 = -1;
+        int slice = -1;
+    };
+    std::array<Retrig, SC_NUM_PADS> retrig{};
+    int retrigActive = 0;
+    // automation des effets punch-in : effets tenus à chaque pas du pattern, enregistrés avec ● en lecture
+    std::vector<std::atomic<uint16_t>> fxAuto;
+    int autoMask = 0;
+    std::atomic<int> killAll{0};
+    std::atomic<int> noFx{0};  // bouton « no fx » tenu : coupe l'automation (et l'efface si ● armé)
+
+    bool fxActive(int f) const {
+        if (fxOn[f].load(std::memory_order_relaxed)) return true;
+        return !noFx.load(std::memory_order_relaxed) && ((autoMask >> f) & 1);
+    }
     bool wasPlaying = false;
     int step = 0;
     double stepPhase = 0;
@@ -221,7 +245,12 @@ struct SamplerCore {
     explicit SamplerCore(double sampleRate)
         : sr(static_cast<float>(sampleRate)),
           stepVel(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
-          stepNote(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS) {
+          stepNote(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
+          stepStart(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
+          stepEnd(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
+          stepRetrig(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
+          trackLength(SC_NUM_PATTERNS * SC_NUM_PADS),
+          fxAuto(SC_NUM_PATTERNS * SC_MAX_STEPS) {
         for (auto &s : samples) s.store(nullptr);
         for (auto &p : padSample) p.store(-1);
         for (auto &m : mute) m.store(0);
@@ -246,6 +275,12 @@ struct SamplerCore {
         for (auto &f : fxOn) f.store(0);
         for (auto &v : stepVel) v.store(0, std::memory_order_relaxed);
         for (auto &n : stepNote) n.store(0, std::memory_order_relaxed);
+        for (auto &x : stepStart) x.store(0, std::memory_order_relaxed);
+        for (auto &x : stepEnd) x.store(0, std::memory_order_relaxed);
+        for (auto &x : stepRetrig) x.store(0, std::memory_order_relaxed);
+        for (auto &x : trackLength) x.store(0, std::memory_order_relaxed);
+        for (auto &x : fxAuto) x.store(0, std::memory_order_relaxed);
+        for (auto &x : trackStepNow) x.store(-1, std::memory_order_relaxed);
         skipStep.fill(-1);
 
         padBufL.assign(SC_NUM_PADS * kMaxBlock, 0.0f);
@@ -301,7 +336,8 @@ struct SamplerCore {
 
     // ---------------------------------------------------------------- voix
     // slice >= 0 : joue seulement ce morceau (pads batterie)
-    void startVoice(int pad, float velocity, float semitones, int slice = -1, bool fromSeq = false) {
+    void startVoice(int pad, float velocity, float semitones, int slice = -1, bool fromSeq = false,
+                    float ovStart = -1, float ovEnd = -1) {
         if (padBass[pad].load(std::memory_order_relaxed)) {
             startBassVoice(pad, velocity, semitones);
             return;
@@ -334,6 +370,10 @@ struct SamplerCore {
                 end = s1;
             }
         }
+        // réglage du pas (appui long en mode pas) : début et fin propres à ce pas
+        if (ovStart >= 0) start = clampf(ovStart, 0.0f, 1.0f);
+        if (ovEnd >= 0) end = clampf(ovEnd, 0.0f, 1.0f);
+        if (end < start) std::swap(start, end);
         v.regionStart = start * (buf->frames - 1);
         v.regionEnd = end * (buf->frames - 1);
         if (v.regionEnd - v.regionStart < 32) {
@@ -724,20 +764,64 @@ struct SamplerCore {
     }
 
     // ---------------------------------------------------------------- séquenceur
-    void fireStep(int s, bool anySolo) {
+    int trackLen(int pat, int pad) const {
+        const int t = trackLength[pat * SC_NUM_PADS + pad].load(std::memory_order_relaxed);
+        const int l = t > 0 ? t : patternLength[pat].load(std::memory_order_relaxed);
+        return std::max(1, std::min(l, static_cast<int>(SC_MAX_STEPS)));
+    }
+
+    static float decodePos(uint8_t u) { return u == 0 ? -1.0f : (u - 1) / 254.0f; }
+
+    void fireStep(int s, bool anySolo, double sps) {
         const int pat = currentPattern.load(std::memory_order_relaxed);
+        // effets : ceux tenus au doigt s'enregistrent sur ce pas (● armé), puis rejouent à chaque tour
+        {
+            int ui = 0;
+            for (int f = 0; f < SC_NUM_FX; ++f)
+                if (fxOn[f].load(std::memory_order_relaxed)) ui |= 1 << f;
+            std::atomic<uint16_t> &slot = fxAuto[pat * SC_MAX_STEPS + s];
+            const bool rec = recording.load(std::memory_order_relaxed);
+            if (noFx.load(std::memory_order_relaxed)) {
+                if (rec) slot.store(0, std::memory_order_relaxed);  // « no fx » enregistré sur ce pas
+            } else if (ui && rec) {
+                slot.store(static_cast<uint16_t>(ui), std::memory_order_relaxed);
+            }
+            autoMask = slot.load(std::memory_order_relaxed);
+        }
         for (int pad = 0; pad < SC_NUM_PADS; ++pad) {
-            const int idx = stepIndex(pat, pad, s);
+            const int ls = absStep % trackLen(pat, pad);  // pas local de la séquence du pad
+            trackStepNow[pad].store(ls, std::memory_order_relaxed);
+            const int idx = stepIndex(pat, pad, ls);
             const uint8_t vel = stepVel[idx].load(std::memory_order_relaxed);
             if (!vel) continue;
-            if (skipStep[pad] == s) {  // déjà joué en live juste avant ce pas
+            if (skipStep[pad] == ls) {  // déjà joué en live juste avant ce pas
                 skipStep[pad] = -1;
                 continue;
             }
             if (!padAudible(pad, anySolo)) continue;
             const int note = stepNote[idx].load(std::memory_order_relaxed);
-            if (padKind[pad].load(std::memory_order_relaxed) == 1) startVoice(pad, vel / 255.0f, 0.0f, note, true);
-            else startVoice(pad, vel / 255.0f, static_cast<float>(note), -1, true);
+            const float s0 = decodePos(stepStart[idx].load(std::memory_order_relaxed));
+            const float s1 = decodePos(stepEnd[idx].load(std::memory_order_relaxed));
+            const bool drum = padKind[pad].load(std::memory_order_relaxed) == 1;
+            const float semis = drum ? 0.0f : static_cast<float>(note);
+            const int slice = drum ? note : -1;
+            startVoice(pad, vel / 255.0f, semis, slice, true, s0, s1);
+            const int r = stepRetrig[idx].load(std::memory_order_relaxed);
+            if (r > 1) {
+                Retrig &rt = retrig[pad];
+                if (rt.left == 0) ++retrigActive;
+                rt.left = r - 1;
+                rt.interval = sps / r;
+                rt.countdown = rt.interval;
+                rt.vel = vel / 255.0f;
+                rt.note = semis;
+                rt.slice = slice;
+                rt.s0 = s0;
+                rt.s1 = s1;
+            } else if (retrig[pad].left > 0) {
+                retrig[pad].left = 0;
+                --retrigActive;
+            }
         }
         if (metronome.load(std::memory_order_relaxed) && (s % 4) == 0) {
             clickEnv = 0.35f;
@@ -750,11 +834,16 @@ struct SamplerCore {
         const int len = chainLen.load(std::memory_order_relaxed);
         if (len > 0) {
             chainIndex = (chainIndex + 1) % len;
-            currentPattern.store(chain[chainIndex].load(std::memory_order_relaxed), std::memory_order_relaxed);
+            const int next = chain[chainIndex].load(std::memory_order_relaxed);
+            if (next != currentPattern.load(std::memory_order_relaxed)) absStep = -1;
+            currentPattern.store(next, std::memory_order_relaxed);
             return;
         }
         const int q = queuedPattern.exchange(-1, std::memory_order_relaxed);
-        if (q >= 0) currentPattern.store(q, std::memory_order_relaxed);
+        if (q >= 0 && q != currentPattern.load(std::memory_order_relaxed)) {
+            currentPattern.store(q, std::memory_order_relaxed);
+            absStep = -1;  // les séquences repartent du début avec le nouveau pattern
+        }
     }
 
     void recordLive(int pad, float velocity, float semitones, int slice) {
@@ -762,15 +851,21 @@ struct SamplerCore {
         if (padKind[pad].load(std::memory_order_relaxed) == 1) semitones = static_cast<float>(std::max(0, slice));
         // quantification au pas le plus proche
         const int pat = currentPattern.load(std::memory_order_relaxed);
-        const int len = std::max(1, patternLength[pat].load(std::memory_order_relaxed));
-        int s = step;
+        const int len = trackLen(pat, pad);
+        const int cur = std::max(0, absStep);
+        int s = cur % len;
         if (stepPhase >= 0.5) {
-            s = (step + 1) % len;
+            s = (cur + 1) % len;
             skipStep[pad] = s;  // le son vient d'être joué, on n'en rejoue pas un second
+        } else if (!stepFired) {
+            skipStep[pad] = s;  // le pas n'est pas encore parti (swing, départ) : pas de double
         }
         const int idx = stepIndex(pat, pad, s);
         stepVel[idx].store(static_cast<uint8_t>(clampf(velocity, 0.004f, 1.0f) * 255.0f), std::memory_order_relaxed);
         stepNote[idx].store(static_cast<int8_t>(clampf(std::round(semitones), -48, 48)), std::memory_order_relaxed);
+        stepStart[idx].store(0, std::memory_order_relaxed);
+        stepEnd[idx].store(0, std::memory_order_relaxed);
+        stepRetrig[idx].store(0, std::memory_order_relaxed);
     }
 
     // ---------------------------------------------------------------- effets
@@ -986,6 +1081,7 @@ struct SamplerCore {
         const bool isPlaying = playing.load(std::memory_order_relaxed) != 0;
         if (isPlaying && !wasPlaying) {
             step = 0;
+            absStep = 0;
             stepPhase = 0;
             stepFired = false;
             chainIndex = 0;
@@ -997,7 +1093,22 @@ struct SamplerCore {
             }
             skipStep.fill(-1);
         }
-        if (!isPlaying && wasPlaying) currentStep.store(-1, std::memory_order_relaxed);
+        if (!isPlaying && wasPlaying) {
+            currentStep.store(-1, std::memory_order_relaxed);
+            for (auto &x : trackStepNow) x.store(-1, std::memory_order_relaxed);
+            for (auto &rt : retrig) rt.left = 0;
+            retrigActive = 0;
+            autoMask = 0;
+        }
+        if (killAll.exchange(0, std::memory_order_relaxed)) {  // bouton stop : on coupe tout (fondu de 5 ms)
+            for (auto &v : voices)
+                if (v.active && !v.stopping) {
+                    v.stopping = true;
+                    v.fadeInc = 1.0f / (0.005f * sr);
+                }
+            for (auto &rt : retrig) rt.left = 0;
+            retrigActive = 0;
+        }
         if (!isPlaying) {
             const int q = queuedPattern.exchange(-1, std::memory_order_relaxed);
             if (q >= 0) currentPattern.store(q, std::memory_order_relaxed);
@@ -1027,23 +1138,23 @@ struct SamplerCore {
         const int bufFxList[] = {SC_FX_LOOP16, SC_FX_LOOP12, SC_FX_LOOP_SHORT, SC_FX_LOOP_SHORTER,
                                  SC_FX_STUTTER4, SC_FX_STUTTER3, SC_FX_REVERSE};
         for (int f : bufFxList)
-            if (fxOn[f].load(std::memory_order_relaxed)) {
+            if (fxActive(f)) {
                 wantBuf = f;
                 break;
             }
         const int pitchList[] = {SC_FX_UNISON, SC_FX_UNISON_LOW, SC_FX_OCTAVE_UP, SC_FX_OCTAVE_DOWN};
         for (int f : pitchList)
-            if (fxOn[f].load(std::memory_order_relaxed)) {
+            if (fxActive(f)) {
                 wantPitch = f;
                 break;
             }
         if (wantBuf >= 0 && wantBuf != bufFx) engageBufferFx(wantBuf, sps);
         if (wantPitch >= 0 && wantPitch != pitchFx) configurePitchFx(wantPitch);
-        const float lpT = fxOn[SC_FX_LOWPASS].load(std::memory_order_relaxed) ? 1.0f : 0.0f;
-        const float hpT = fxOn[SC_FX_HIGHPASS].load(std::memory_order_relaxed) ? 1.0f : 0.0f;
-        const float distT = fxOn[SC_FX_DISTORTION].load(std::memory_order_relaxed) ? 1.0f : 0.0f;
-        const float crushT = fxOn[SC_FX_BITCRUSH].load(std::memory_order_relaxed) ? 1.0f : 0.0f;
-        const float throwT = fxOn[SC_FX_REVERB_THROW].load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+        const float lpT = fxActive(SC_FX_LOWPASS) ? 1.0f : 0.0f;
+        const float hpT = fxActive(SC_FX_HIGHPASS) ? 1.0f : 0.0f;
+        const float distT = fxActive(SC_FX_DISTORTION) ? 1.0f : 0.0f;
+        const float crushT = fxActive(SC_FX_BITCRUSH) ? 1.0f : 0.0f;
+        const float throwT = fxActive(SC_FX_REVERB_THROW) ? 1.0f : 0.0f;
         const float bufT = wantBuf >= 0 ? 1.0f : 0.0f;
         const float pitchT = wantPitch >= 0 ? 1.0f : 0.0f;
         const float crushStep = sr / 11025.0f;
@@ -1060,7 +1171,7 @@ struct SamplerCore {
                 if (!stepFired && stepPhase >= fireAt) {
                     stepFired = true;
                     currentStep.store(step, std::memory_order_relaxed);
-                    fireStep(step, anySolo);
+                    fireStep(step, anySolo, sps);
                     publishScope();
                     if (blockStepCount < kMaxBlockSteps) blockSteps[blockStepCount++] = {n, step};
                 }
@@ -1069,9 +1180,25 @@ struct SamplerCore {
                     stepPhase -= 1.0;
                     stepFired = false;
                     ++step;
+                    ++absStep;
                     if (step >= len) {
                         step = 0;
                         advancePattern();
+                        if (absStep < 0) absStep = 0;
+                    }
+                }
+            }
+
+            // --- retriggers en cours (pas répétés 2 à 8 fois)
+            if (retrigActive > 0) {
+                for (int pad = 0; pad < SC_NUM_PADS; ++pad) {
+                    Retrig &rt = retrig[pad];
+                    if (rt.left <= 0) continue;
+                    rt.countdown -= 1.0;
+                    if (rt.countdown <= 0) {
+                        if (padAudible(pad, anySolo)) startVoice(pad, rt.vel, rt.note, rt.slice, true, rt.s0, rt.s1);
+                        rt.countdown += rt.interval;
+                        if (--rt.left == 0) --retrigActive;
                     }
                 }
             }
@@ -1483,10 +1610,59 @@ float sc_get_step_semitones(SamplerCore *core, int pattern, int pad, int step) {
     return core->stepNote[SamplerCore::stepIndex(pattern, pad, step)].load(std::memory_order_relaxed);
 }
 
+void sc_set_step_detail(SamplerCore *core, int pattern, int pad, int step, float start, float end, int retrigger) {
+    if (!core || !validStep(pattern, pad, step)) return;
+    const int idx = SamplerCore::stepIndex(pattern, pad, step);
+    auto enc = [](float x) -> uint8_t {
+        if (!std::isfinite(x) || x < 0) return 0;
+        return static_cast<uint8_t>(1 + std::round(clampf(x, 0.0f, 1.0f) * 254.0f));
+    };
+    core->stepStart[idx].store(enc(start));
+    core->stepEnd[idx].store(enc(end));
+    core->stepRetrig[idx].store(static_cast<uint8_t>(std::max(0, std::min(retrigger, 8))));
+}
+
+float sc_get_step_start(SamplerCore *core, int pattern, int pad, int step) {
+    if (!core || !validStep(pattern, pad, step)) return -1;
+    return SamplerCore::decodePos(core->stepStart[SamplerCore::stepIndex(pattern, pad, step)].load());
+}
+
+float sc_get_step_end(SamplerCore *core, int pattern, int pad, int step) {
+    if (!core || !validStep(pattern, pad, step)) return -1;
+    return SamplerCore::decodePos(core->stepEnd[SamplerCore::stepIndex(pattern, pad, step)].load());
+}
+
+int sc_get_step_retrigger(SamplerCore *core, int pattern, int pad, int step) {
+    if (!core || !validStep(pattern, pad, step)) return 0;
+    return core->stepRetrig[SamplerCore::stepIndex(pattern, pad, step)].load();
+}
+
+void sc_set_track_length(SamplerCore *core, int pattern, int pad, int steps) {
+    if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || pad < 0 || pad >= SC_NUM_PADS) return;
+    core->trackLength[pattern * SC_NUM_PADS + pad].store(std::max(0, std::min(steps, static_cast<int>(SC_MAX_STEPS))));
+}
+
+int sc_get_track_length(SamplerCore *core, int pattern, int pad) {
+    if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || pad < 0 || pad >= SC_NUM_PADS) return 16;
+    return core->trackLen(pattern, pad);
+}
+
+int sc_get_track_step(SamplerCore *core, int pad) {
+    if (!core || pad < 0 || pad >= SC_NUM_PADS) return -1;
+    return core->trackStepNow[pad].load(std::memory_order_relaxed);
+}
+
 void sc_clear_pattern(SamplerCore *core, int pattern) {
     if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS) return;
     for (int pad = 0; pad < SC_NUM_PADS; ++pad)
-        for (int s = 0; s < SC_MAX_STEPS; ++s) core->stepVel[SamplerCore::stepIndex(pattern, pad, s)].store(0);
+        for (int s = 0; s < SC_MAX_STEPS; ++s) {
+            const int idx = SamplerCore::stepIndex(pattern, pad, s);
+            core->stepVel[idx].store(0);
+            core->stepStart[idx].store(0);
+            core->stepEnd[idx].store(0);
+            core->stepRetrig[idx].store(0);
+        }
+    sc_clear_fx_automation(core, pattern);
 }
 
 void sc_copy_pattern(SamplerCore *core, int from, int to) {
@@ -1496,8 +1672,41 @@ void sc_copy_pattern(SamplerCore *core, int from, int to) {
             const int a = SamplerCore::stepIndex(from, pad, s), b = SamplerCore::stepIndex(to, pad, s);
             core->stepNote[b].store(core->stepNote[a].load());
             core->stepVel[b].store(core->stepVel[a].load());
+            core->stepStart[b].store(core->stepStart[a].load());
+            core->stepEnd[b].store(core->stepEnd[a].load());
+            core->stepRetrig[b].store(core->stepRetrig[a].load());
         }
+    for (int pad = 0; pad < SC_NUM_PADS; ++pad)
+        core->trackLength[to * SC_NUM_PADS + pad].store(core->trackLength[from * SC_NUM_PADS + pad].load());
+    for (int s = 0; s < SC_MAX_STEPS; ++s)
+        core->fxAuto[to * SC_MAX_STEPS + s].store(core->fxAuto[from * SC_MAX_STEPS + s].load());
     core->patternLength[to].store(core->patternLength[from].load());
+}
+
+void sc_set_no_fx(SamplerCore *core, int on) {
+    if (!core) return;
+    core->noFx.store(on ? 1 : 0);
+    if (on)
+        for (auto &f : core->fxOn) f.store(0);  // coupe aussi les effets tenus
+}
+
+void sc_stop_all(SamplerCore *core) {
+    if (core) core->killAll.store(1);
+}
+
+void sc_clear_fx_automation(SamplerCore *core, int pattern) {
+    if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS) return;
+    for (int s = 0; s < SC_MAX_STEPS; ++s) core->fxAuto[pattern * SC_MAX_STEPS + s].store(0);
+}
+
+int sc_get_fx_automation(SamplerCore *core, int pattern, int step) {
+    if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS) return 0;
+    return core->fxAuto[pattern * SC_MAX_STEPS + step].load();
+}
+
+void sc_set_fx_automation(SamplerCore *core, int pattern, int step, int mask) {
+    if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS) return;
+    core->fxAuto[pattern * SC_MAX_STEPS + step].store(static_cast<uint16_t>(mask & 0xFFFF));
 }
 
 void sc_set_fx(SamplerCore *core, int fx, int on) {

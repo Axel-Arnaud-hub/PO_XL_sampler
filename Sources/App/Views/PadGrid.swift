@@ -20,7 +20,13 @@ struct PadCellInfo: Equatable {
 final class PadGridUIView: UIView {
     var onDown: ((Int, Float) -> Void)?
     var onUp: ((Int) -> Void)?
+    /// Mode pas : le tap se déclenche au relâché, et un appui long ouvre les réglages du pas.
+    var onLongPress: ((Int) -> Void)?
+    var tapOnRelease = false
     var hapticsOn = true
+    private var pressTimers: [ObjectIdentifier: Timer] = [:]
+    private var longPressed: Set<ObjectIdentifier> = []
+    private var downVelocity: [ObjectIdentifier: Float] = [:]
     private let haptic = UIImpactFeedbackGenerator(style: .rigid)
     private var cells: [PadCellView] = []
     private var touchPads: [ObjectIdentifier: Int] = [:]
@@ -78,8 +84,21 @@ final class PadGridUIView: UIView {
             cells[pad].setPressed(true, accent: accent)
             let cell = cells[pad].frame
             let y = Float((point.y - cell.minY) / max(1, cell.height))
+            let velocity = 1 - 0.7 * min(1, max(0, y))
+            if tapOnRelease {
+                let key = ObjectIdentifier(touch)
+                downVelocity[key] = velocity
+                let timer = Timer(timeInterval: 0.4, repeats: false) { [weak self] _ in
+                    guard let self, self.touchPads[key] == pad else { return }
+                    self.longPressed.insert(key)
+                    if self.hapticsOn { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+                    self.onLongPress?(pad)
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                pressTimers[key] = timer
+                continue
+            }
             if !alreadyHeld {
-                let velocity = 1 - 0.7 * min(1, max(0, y))
                 onDown?(pad, velocity)
                 if hapticsOn {
                     haptic.impactOccurred(intensity: CGFloat(0.45 + 0.55 * velocity))
@@ -90,11 +109,27 @@ final class PadGridUIView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { release(touches) }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { release(touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { release(touches, cancelled: true) }
 
-    private func release(_ touches: Set<UITouch>) {
+    private func release(_ touches: Set<UITouch>, cancelled: Bool = false) {
         for touch in touches {
-            guard let pad = touchPads.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
+            let key = ObjectIdentifier(touch)
+            guard let pad = touchPads.removeValue(forKey: key) else { continue }
+            pressTimers.removeValue(forKey: key)?.invalidate()
+            let wasLong = longPressed.remove(key) != nil
+            let vel = downVelocity.removeValue(forKey: key) ?? 1
+            if tapOnRelease {
+                cells[pad].setPressed(false, accent: accent)
+                if !wasLong && !cancelled {
+                    onDown?(pad, vel)
+                    onUp?(pad)
+                    if hapticsOn {
+                        haptic.impactOccurred(intensity: CGFloat(0.45 + 0.55 * vel))
+                        haptic.prepare()
+                    }
+                }
+                continue
+            }
             if !isHeld(pad) {
                 cells[pad].setPressed(false, accent: accent)
                 onUp?(pad)
@@ -248,6 +283,8 @@ struct PadGrid: UIViewRepresentable {
     var haptics = true
     let onDown: (Int, Float) -> Void
     let onUp: (Int) -> Void
+    var tapOnRelease = false
+    var onLongPress: ((Int) -> Void)? = nil
 
     func makeUIView(context: Context) -> PadGridUIView {
         PadGridUIView(frame: .zero)
@@ -257,6 +294,8 @@ struct PadGrid: UIViewRepresentable {
         view.onDown = onDown
         view.onUp = onUp
         view.hapticsOn = haptics
+        view.tapOnRelease = tapOnRelease
+        view.onLongPress = onLongPress
         view.update(infos: infos, accent: accent)
     }
 }
@@ -267,11 +306,11 @@ struct PadGridContainer: View {
     @EnvironmentObject private var live: LiveState
 
     var body: some View {
-        PadGrid(infos: (0..<16).map { info($0) }, accent: state.accent.uiColor, haptics: state.haptics) { index, velocity in
-            state.padDown(index, velocity: velocity)
-        } onUp: { index in
-            state.padUp(index)
-        }
+        PadGrid(infos: (0..<16).map { info($0) }, accent: state.accent.uiColor, haptics: state.haptics,
+                onDown: { index, velocity in state.padDown(index, velocity: velocity) },
+                onUp: { index in state.padUp(index) },
+                tapOnRelease: state.mode == .steps,
+                onLongPress: { index in state.longPressStep(index) })
         .aspectRatio(1, contentMode: .fit)
     }
 
@@ -303,13 +342,15 @@ struct PadGridContainer: View {
             return PadCellInfo(label: state.noteLabel(semis), fill: isRoot ? .soft : .filled, bright: true)
         case .steps:
             let step = state.page * Layout.padsPerBank + index
-            let inRange = step < state.patternLength
+            let inRange = step < state.trackLength
             let on = inRange && state.stepVelocity(pad: state.selectedPad, step: step) > 0
-            let isCurrent = state.isPlaying && live.currentStep == step && live.playingPattern == state.pattern
+            let isCurrent = state.isPlaying && live.trackStep == step && live.playingPattern == state.pattern
             var sub = ""
             if on {
                 let note = state.stepNote(pad: state.selectedPad, step: step)
                 sub = state.selected.kind == .drum ? "chop \(note + 1)" : state.noteLabel(note)
+                let r = Int(sc_get_step_retrigger(state.core, Int32(state.pattern), Int32(state.selectedPad), Int32(step)))
+                if r > 1 { sub += " ×\(r)" }
             }
             var cell = PadCellInfo(label: "\(step + 1)", sub: sub,
                                    fill: on ? .accent : (inRange ? .filled : .empty),
