@@ -49,7 +49,7 @@ struct StepEditorView: View {
             }
 
             ParamSlider(title: "velocity", value: Binding(get: { velocity }, set: { velocity = $0; commit() }),
-                        range: 0.05...1) { v in String(format: "%.0f %%", v * 100) }
+                        range: 0...1) { v in String(format: "%.0f %%", v * 100) }
 
             // début et fin du sample pour ce pas
             HStack(spacing: 6) {
@@ -109,7 +109,7 @@ struct StepEditorView: View {
         guard !loaded else { return }
         let d = state.stepDetail(ref)
         note = d.note
-        velocity = max(0.05, d.velocity)
+        velocity = d.velocity < 0.006 ? 0 : d.velocity
         custom = d.start >= 0 || d.end >= 0
         start = d.start >= 0 ? d.start : cfg.start
         end = d.end >= 0 ? d.end : cfg.end
@@ -119,7 +119,8 @@ struct StepEditorView: View {
 
     private func commit() {
         guard loaded else { return }
-        state.setStepDetail(ref, note: note, velocity: velocity,
+        // 0 % : pas muet (coupe un pad mono), gardé allumé avec la plus petite vélocité
+        state.setStepDetail(ref, note: note, velocity: max(0.001, velocity),
                             start: custom ? start : -1, end: custom ? end : -1,
                             retrig: retrig > 1 ? retrig : 0)
     }

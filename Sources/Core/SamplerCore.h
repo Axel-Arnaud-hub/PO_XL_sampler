@@ -18,6 +18,7 @@ enum {
     SC_NUM_PADS = 64,        // 4 banques x 16 pads = 64 pistes
     SC_NUM_PATTERNS = 16,
     SC_MAX_STEPS = 64,
+    SC_FX_SUBSTEPS = 8,   // intensités des effets enregistrées 8 fois par pas
     SC_MAX_SAMPLES = 256,
     SC_NUM_FX = 24,
     SC_MAX_CHAIN = 16,
@@ -236,7 +237,10 @@ void sc_set_fx_amount(SamplerCore *core, int fx, float amount);
 float sc_fx_default_amount(int fx);
 // Intensité enregistrée sur un pas (-1 = aucune, valeur par défaut).
 float sc_get_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx);
-void sc_set_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx, float amount);
+void sc_set_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx, float amount);  // tout le pas
+// Intensité à un huitième de pas (sub 0..SC_FX_SUBSTEPS-1).
+float sc_get_fx_auto_amount_sub(SamplerCore *core, int pattern, int step, int fx, int sub);
+void sc_set_fx_auto_amount_sub(SamplerCore *core, int pattern, int step, int fx, int sub, float amount);
 
 // --- Audio ----------------------------------------------------------------
 // Remplit deux buffers float. Thread audio uniquement.

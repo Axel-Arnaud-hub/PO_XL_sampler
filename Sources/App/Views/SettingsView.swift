@@ -151,7 +151,7 @@ struct SettingsView: View {
                 Section("Export") {
                     Button("Stems · pattern \(state.pattern + 1)") { startStems(chain: false) }
                         .disabled(state.exporting)
-                    if !state.project.chain.isEmpty {
+                    if !state.project.chain.isEmpty && state.project.chainOn {
                         Button("Stems · chain") { startStems(chain: true) }
                             .disabled(state.exporting)
                     }

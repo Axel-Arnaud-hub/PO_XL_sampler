@@ -603,5 +603,22 @@ snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4
       const int want = pass? 44000 : 40000;
       snprintf(m,128,"stretch suit le tempo (%s) : coup à %d, attendu ~%d", pass? "changé en cours":"180 dès le départ", at, want);
       CHECK(abs(at-want)<3000 && mx>0.1f,m); sc_destroy(b); } }
+  // intensités enregistrées 8 fois par pas, et pas muet (vélocité minimale)
+  { auto*b=sc_create(48000); sc_set_tempo(b,120); sc_set_playing(b,1); std::vector<float> L(256),R(256);
+    sc_set_fx_amount(b,SC_FX_LOWPASS,0); sc_set_recording(b,1); sc_set_fx(b,SC_FX_LOWPASS,1);
+    while(sc_get_step(b)!=4) sc_render(b,L.data(),R.data(),256);
+    for(int i=0;i<23;i++){ sc_set_fx_amount(b,SC_FX_LOWPASS,i/22.0f); sc_render(b,L.data(),R.data(),256); }
+    sc_set_fx(b,SC_FX_LOWPASS,0); sc_set_recording(b,0);
+    float a0=sc_get_fx_auto_amount_sub(b,0,4,SC_FX_LOWPASS,1), a4=sc_get_fx_auto_amount_sub(b,0,4,SC_FX_LOWPASS,4), a7=sc_get_fx_auto_amount_sub(b,0,4,SC_FX_LOWPASS,7);
+    char m[128]; snprintf(m,128,"balayage enregistré dans le pas : %.2f, %.2f, %.2f",a0,a4,a7);
+    CHECK(a0>=0 && a4>a0+0.1f && a7>a4+0.05f,m);
+    sc_destroy(b); }
+  { auto*b=sc_create(48000); int ns=96000; std::vector<float> sn(ns); for(int i=0;i<ns;i++) sn[i]=0.5f*sinf(2*M_PI*220*i/48000.0);
+    sc_load_sample(b,0,sn.data(),sn.data(),ns); sc_set_pad_sample(b,0,0); sc_set_tempo(b,120);
+    sc_set_step(b,0,0,0,1,0); sc_set_step(b,0,0,4,0.001f,0); sc_set_playing(b,1);
+    std::vector<float> L(48000),R(48000); for(int p=0;p<48000;p+=256) sc_render(b,&L[p],&R[p],std::min(256,48000-p));
+    float early=0, late=0; for(int i=12000;i<20000;i++) early=std::max(early,fabsf(L[i])); for(int i=34000;i<46000;i++) late=std::max(late,fabsf(L[i]));
+    char m[128]; snprintf(m,128,"pas à 0 %% : coupe le pad mono (%.2f avant, %.3f après)",early,late);
+    CHECK(early>0.3f && late<0.01f,m); sc_destroy(b); }
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

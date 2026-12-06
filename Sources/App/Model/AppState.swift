@@ -29,6 +29,9 @@ let fxNames = ["loop 16", "loop 12", "loop short", "loop shorter",
                "scratch", "scratch fast", "repeat", "tape stop",
                "ring mod", "pump", "half speed", "pitch dive"]
 
+/// Intensités des effets enregistrées 8 fois par pas (SC_FX_SUBSTEPS).
+let fxSubsteps = 8
+
 /// Nombre d'effets punch-in du moteur (SC_NUM_FX).
 let fxCount = fxNames.count
 
@@ -723,8 +726,16 @@ final class AppState: ObservableObject {
     }
 
     func applyChain() {
-        let chain = project.chain.map { Int32($0) }
+        let chain = project.chainOn ? project.chain.map { Int32($0) } : []
         chain.withUnsafeBufferPointer { sc_set_chain(core, $0.baseAddress, Int32($0.count)) }
+    }
+
+    /// Joue la chaîne ou seulement le pattern choisi (la chaîne reste en mémoire).
+    func toggleChainPlayback() {
+        project.chainOn.toggle()
+        applyChain()
+        if !project.chainOn { sc_set_pattern(core, Int32(pattern)) }
+        markDirty()
     }
 
     func clearChain() {
@@ -1273,7 +1284,7 @@ final class AppState: ObservableObject {
         let core = self.core
         let sr = audio.sampleRate
         let pat = Int32(pattern)
-        let useChain: Int32 = chain && !project.chain.isEmpty ? 1 : 0
+        let useChain: Int32 = chain && project.chainOn && !project.chain.isEmpty ? 1 : 0
         let pads = (0..<Layout.pads).filter { sc_pad_has_steps(core, Int32($0), pat, useChain) == 1 }
         guard !pads.isEmpty else {
             message = "no steps to export"
@@ -1579,8 +1590,12 @@ final class AppState: ObservableObject {
         for p in 0..<Layout.patterns {
             for s in 0..<Layout.maxSteps where project.fxAutomation[p][s] != 0 {
                 for fx in AppState.fxWithAmount.sorted() {
-                    let v = sc_get_fx_auto_amount(core, Int32(p), Int32(s), Int32(fx))
-                    if v >= 0 { amounts.append(FxAmountData(pattern: p, step: s, fx: fx, value: v)) }
+                    let subs = (0..<fxSubsteps).map {
+                        sc_get_fx_auto_amount_sub(core, Int32(p), Int32(s), Int32(fx), Int32($0))
+                    }
+                    guard let first = subs.first(where: { $0 >= 0 }) else { continue }
+                    let flat = subs.allSatisfy { $0 == subs[0] }
+                    amounts.append(FxAmountData(pattern: p, step: s, fx: fx, value: first, subs: flat ? nil : subs))
                 }
             }
         }
@@ -1656,7 +1671,13 @@ final class AppState: ObservableObject {
             }
         }
         for a in project.fxAmounts where a.pattern < Layout.patterns && a.step < Layout.maxSteps && a.fx < fxCount {
-            sc_set_fx_auto_amount(core, Int32(a.pattern), Int32(a.step), Int32(a.fx), a.value)
+            if let subs = a.subs, subs.count == fxSubsteps {
+                for (k, v) in subs.enumerated() {
+                    sc_set_fx_auto_amount_sub(core, Int32(a.pattern), Int32(a.step), Int32(a.fx), Int32(k), v)
+                }
+            } else {
+                sc_set_fx_auto_amount(core, Int32(a.pattern), Int32(a.step), Int32(a.fx), a.value)
+            }
         }
         fxLevels = (0..<fxCount).map { fx in
             fx < project.fxLevels.count ? project.fxLevels[fx] : sc_fx_default_amount(Int32(fx))

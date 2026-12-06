@@ -15,7 +15,7 @@ ce que font les pads, celui du dessous choisit la banque (A à D, soit 64 pads).
 | **pas** | allume ou éteint un pas. Le pas prend la note active : dernière note jouée en mode jouer ou réglée sur un pas tenu |
 | **fx** | active un effet tant que le doigt reste posé |
 | **mix** | mute du pad sur le pattern affiché seulement (chaque pattern a ses mutes, copiés avec « copy pN »), ou solo si « solo » est allumé. L'onde du master sur un pas s'affiche au-dessus |
-| **pat** | choisit le pattern, ou construit une chaîne si « chaîne » est allumé |
+| **pat** | choisit le pattern, ou construit une chaîne si « chain » est allumé. « play chain » éteint : la chaîne est gardée mais seul le pattern choisi joue |
 
 ## Sons mélodiques et sons batterie
 
@@ -165,6 +165,7 @@ B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
 
 - Tap sur un pas : allumé / éteint. **Appui long** : réglages du pas (note ou
   chop, vélocité, début et fin du sample propres au pas, retrig ×2 à ×8).
+  Vélocité à 0 % : le pas reste allumé mais muet, il coupe le son d'un pad mono.
 - La note (ou le chop) d'un pas tenu devient la **note active** : les pas
   allumés ensuite la prennent. Elle s'affiche à côté de la banque (♪ C3, chop 2).
 - Menu `N/M pas ▾` : longueur de la séquence du pad choisi (3 à 64 pas). Chaque
@@ -265,7 +266,8 @@ valeur (0 à 100).
 - pitch dive : profondeur, de 1 à 24 demi-tons (50 = une octave).
 L'intensité est gardée pour le prochain appui et sauvée avec le projet. Avec ●
 armé, elle s'enregistre sur chaque pas avec l'effet : un balayage de filtre
-se rejoue à chaque tour.
+se rejoue à chaque tour. L'intensité est notée 8 fois par pas, le balayage
+rejoué est donc continu.
 
 ## Projets
 

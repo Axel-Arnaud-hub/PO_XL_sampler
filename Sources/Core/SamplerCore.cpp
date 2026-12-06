@@ -303,6 +303,7 @@ struct SamplerCore {
     bool wasPlaying = false;
     int step = 0;
     double stepPhase = 0;
+    int lastSub = 0;
     bool stepFired = false;
     std::array<int, SC_NUM_PADS> skipStep{};
     float clickPhase = 0, clickEnv = 0, clickFreq = 1000;
@@ -344,7 +345,7 @@ struct SamplerCore {
           stepRetrig(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
           trackLength(SC_NUM_PATTERNS * SC_NUM_PADS),
           fxAuto(SC_NUM_PATTERNS * SC_MAX_STEPS),
-          fxAutoAmt(SC_NUM_PATTERNS * SC_MAX_STEPS * SC_NUM_FX) {
+          fxAutoAmt(SC_NUM_PATTERNS * SC_MAX_STEPS * SC_NUM_FX * SC_FX_SUBSTEPS) {
         for (auto &s : samples) s.store(nullptr);
         for (auto &p : padSample) p.store(-1);
         for (auto &m : mute) m.store(0);
@@ -1087,6 +1088,23 @@ struct SamplerCore {
 
     static float decodePos(uint8_t u) { return u == 0 ? -1.0f : (u - 1) / 254.0f; }
 
+    static int amtIndex(int pat, int s, int f, int k) { return ((pat * SC_MAX_STEPS + s) * SC_NUM_FX + f) * SC_FX_SUBSTEPS + k; }
+
+    // Intensités des effets, 8 fois par pas : enregistre celles tenues au doigt (● armé) et rejoue
+    // celles du pas (le lissage de ~20 ms relie les points : un balayage de filtre reste continu).
+    void fxSubTick(int s, int k) {
+        lastSub = k;
+        const int pat = currentPattern.load(std::memory_order_relaxed);
+        if (recording.load(std::memory_order_relaxed) && !noFx.load(std::memory_order_relaxed))
+            for (int f = 0; f < SC_NUM_FX; ++f)
+                if (fxOn[f].load(std::memory_order_relaxed))
+                    fxAutoAmt[amtIndex(pat, s, f, k)].store(encAmt(fxAmt[f].load(std::memory_order_relaxed)),
+                                                           std::memory_order_relaxed);
+        for (int f = 0; f < SC_NUM_FX; ++f)
+            if ((autoMask >> f) & 1)
+                autoAmt[f] = decAmt(fxAutoAmt[amtIndex(pat, s, f, k)].load(std::memory_order_relaxed), f);
+    }
+
     void fireStep(int s, bool anySolo, double sps) {
         const int pat = currentPattern.load(std::memory_order_relaxed);
         if (s % 4 == 0) pumpPh = 0;  // le pompage retombe sur chaque temps
@@ -1101,16 +1119,10 @@ struct SamplerCore {
                 if (rec) slot.store(0, std::memory_order_relaxed);  // « no fx » enregistré sur ce pas
             } else if (ui && rec) {
                 slot.store(static_cast<uint32_t>(ui), std::memory_order_relaxed);
-                for (int f = 0; f < SC_NUM_FX; ++f)
-                    if ((ui >> f) & 1)
-                        fxAutoAmt[(pat * SC_MAX_STEPS + s) * SC_NUM_FX + f].store(
-                            encAmt(fxAmt[f].load(std::memory_order_relaxed)), std::memory_order_relaxed);
             }
             autoMask = slot.load(std::memory_order_relaxed);
             applyOctaveFx();
-            for (int f = 0; f < SC_NUM_FX; ++f)
-                if ((autoMask >> f) & 1)
-                    autoAmt[f] = decAmt(fxAutoAmt[(pat * SC_MAX_STEPS + s) * SC_NUM_FX + f].load(std::memory_order_relaxed), f);
+            fxSubTick(s, std::min(SC_FX_SUBSTEPS - 1, static_cast<int>(stepPhase * SC_FX_SUBSTEPS)));
         }
         for (int pad = 0; pad < SC_NUM_PADS; ++pad) {
             const int ls = absStep % trackLen(pat, pad);  // pas local de la séquence du pad
@@ -1151,7 +1163,9 @@ struct SamplerCore {
         const bool drum = padKind[pad].load(std::memory_order_relaxed) == 1;
         const float semis = drum ? 0.0f : static_cast<float>(note);
         const int slice = drum ? note : -1;
-        startVoice(pad, vel / 255.0f, semis, slice, true, s0, s1);
+        // vélocité minimale (1/255) = pas muet : il coupe la voix d'un pad mono sans rien jouer
+        const float velF = vel <= 1 ? 0.0f : vel / 255.0f;
+        startVoice(pad, velF, semis, slice, true, s0, s1);
         const int r = stepRetrig[idx].load(std::memory_order_relaxed);
         if (r > 1) {
             Retrig &rt = retrig[pad];
@@ -1159,7 +1173,7 @@ struct SamplerCore {
             rt.left = r - 1;
             rt.interval = sps / r;
             rt.countdown = rt.interval;
-            rt.vel = vel / 255.0f;
+            rt.vel = velF;
             rt.note = semis;
             rt.slice = slice;
             rt.s0 = s0;
@@ -1640,6 +1654,10 @@ struct SamplerCore {
                     }
                 }
                 stepPhase += 1.0 / sps;
+                if (stepFired) {
+                    const int k = std::min(SC_FX_SUBSTEPS - 1, static_cast<int>(stepPhase * SC_FX_SUBSTEPS));
+                    if (k > lastSub) fxSubTick(step, k);
+                }
                 if (stepPhase >= 1.0) {
                     stepPhase -= 1.0;
                     stepFired = false;
@@ -2287,8 +2305,8 @@ void sc_copy_pattern(SamplerCore *core, int from, int to) {
         core->trackLength[to * SC_NUM_PADS + pad].store(core->trackLength[from * SC_NUM_PADS + pad].load());
     for (int s = 0; s < SC_MAX_STEPS; ++s)
         core->fxAuto[to * SC_MAX_STEPS + s].store(core->fxAuto[from * SC_MAX_STEPS + s].load());
-    for (int i = 0; i < SC_MAX_STEPS * SC_NUM_FX; ++i)
-        core->fxAutoAmt[to * SC_MAX_STEPS * SC_NUM_FX + i].store(core->fxAutoAmt[from * SC_MAX_STEPS * SC_NUM_FX + i].load());
+    const int per = SC_MAX_STEPS * SC_NUM_FX * SC_FX_SUBSTEPS;
+    for (int i = 0; i < per; ++i) core->fxAutoAmt[to * per + i].store(core->fxAutoAmt[from * per + i].load());
     core->patternLength[to].store(core->patternLength[from].load());
     for (int pad = 0; pad < SC_NUM_PADS; ++pad)
         core->patMute[to * SC_NUM_PADS + pad].store(core->patMute[from * SC_NUM_PADS + pad].load());
@@ -2308,7 +2326,8 @@ void sc_stop_all(SamplerCore *core) {
 void sc_clear_fx_automation(SamplerCore *core, int pattern) {
     if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS) return;
     for (int s = 0; s < SC_MAX_STEPS; ++s) core->fxAuto[pattern * SC_MAX_STEPS + s].store(0);
-    for (int i = 0; i < SC_MAX_STEPS * SC_NUM_FX; ++i) core->fxAutoAmt[pattern * SC_MAX_STEPS * SC_NUM_FX + i].store(0);
+    const int per = SC_MAX_STEPS * SC_NUM_FX * SC_FX_SUBSTEPS;
+    for (int i = 0; i < per; ++i) core->fxAutoAmt[pattern * per + i].store(0);
 }
 
 int sc_get_fx_automation(SamplerCore *core, int pattern, int step) {
@@ -2329,14 +2348,28 @@ float sc_fx_default_amount(int fx) { return SamplerCore::defaultAmount(fx); }
 
 float sc_get_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx) {
     if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS || fx < 0 || fx >= SC_NUM_FX) return -1;
-    const uint8_t u = core->fxAutoAmt[(pattern * SC_MAX_STEPS + step) * SC_NUM_FX + fx].load();
+    const uint8_t u = core->fxAutoAmt[SamplerCore::amtIndex(pattern, step, fx, 0)].load();
     return u == 0 ? -1.0f : (u - 1) / 254.0f;
+}
+
+float sc_get_fx_auto_amount_sub(SamplerCore *core, int pattern, int step, int fx, int sub) {
+    if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS || fx < 0 ||
+        fx >= SC_NUM_FX || sub < 0 || sub >= SC_FX_SUBSTEPS) return -1;
+    const uint8_t u = core->fxAutoAmt[SamplerCore::amtIndex(pattern, step, fx, sub)].load();
+    return u == 0 ? -1.0f : (u - 1) / 254.0f;
+}
+
+void sc_set_fx_auto_amount_sub(SamplerCore *core, int pattern, int step, int fx, int sub, float amount) {
+    if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS || fx < 0 ||
+        fx >= SC_NUM_FX || sub < 0 || sub >= SC_FX_SUBSTEPS) return;
+    core->fxAutoAmt[SamplerCore::amtIndex(pattern, step, fx, sub)].store(
+        amount < 0 || !std::isfinite(amount) ? 0 : SamplerCore::encAmt(amount));
 }
 
 void sc_set_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx, float amount) {
     if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS || fx < 0 || fx >= SC_NUM_FX) return;
-    core->fxAutoAmt[(pattern * SC_MAX_STEPS + step) * SC_NUM_FX + fx].store(
-        amount < 0 || !std::isfinite(amount) ? 0 : SamplerCore::encAmt(amount));
+    const uint8_t u = amount < 0 || !std::isfinite(amount) ? 0 : SamplerCore::encAmt(amount);
+    for (int k = 0; k < SC_FX_SUBSTEPS; ++k) core->fxAutoAmt[SamplerCore::amtIndex(pattern, step, fx, k)].store(u);
 }
 
 void sc_set_fx(SamplerCore *core, int fx, int on) {

@@ -76,6 +76,7 @@ struct FxBus: Codable, Identifiable, Equatable {
         values = Self.defaults
         if type == .convo { values[BusParam.predelay.rawValue] = 0; values[BusParam.lowcut.rawValue] = 80 }
         if type == .delay { values[BusParam.lowcut.rawValue] = 150; values[BusParam.highcut.rawValue] = 7000 }
+        if type == .reverb { values[BusParam.lowcut.rawValue] = 400; values[BusParam.highcut.rawValue] = 4000 }
     }
 
     subscript(_ p: BusParam) -> Float {
@@ -345,6 +346,7 @@ struct FxAmountData: Codable {
     var step: Int
     var fx: Int
     var value: Float
+    var subs: [Float]? = nil   // 8 valeurs par pas (-1 = aucune) quand elles varient dans le pas
 }
 
 struct Project: Codable {
@@ -365,6 +367,7 @@ struct Project: Codable {
     var steps: [StepData] = []
     var patternLengths = [Int](repeating: 16, count: Layout.patterns)
     var chain: [Int] = []
+    var chainOn = true                  // false : la chaîne est gardée mais seul le pattern choisi joue
     var trackLengths: [[Int]] = []      // [pattern][pad], vide = 16 partout
     var fxAutomation: [[Int]] = []      // [pattern][pas] masque des effets enregistrés
     var patternMutes: [[Int]] = []      // [pattern] pads mutés sur ce pattern
@@ -399,6 +402,7 @@ struct Project: Codable {
         while lengths.count < Layout.patterns { lengths.append(16) }
         patternLengths = Array(lengths.prefix(Layout.patterns))
         chain = try c.decodeIfPresent([Int].self, forKey: .chain) ?? []
+        chainOn = try c.decodeIfPresent(Bool.self, forKey: .chainOn) ?? true
         trackLengths = (try? c.decodeIfPresent([[Int]].self, forKey: .trackLengths)) ?? []
         fxAutomation = (try? c.decodeIfPresent([[Int]].self, forKey: .fxAutomation)) ?? []
         patternMutes = (try? c.decodeIfPresent([[Int]].self, forKey: .patternMutes)) ?? []
@@ -413,6 +417,8 @@ struct Project: Codable {
             // ancien projet : la reverb et le delay globaux deviennent les deux bus par défaut
             var rev = FxBus(slot: 0, type: .reverb, name: "rev 1")
             rev[.decay] = reverbDecay
+            rev[.lowcut] = 120
+            rev[.highcut] = 12000
             rev[.damp] = reverbDamp
             var dly = FxBus(slot: 1, type: .delay, name: "dly 1")
             dly[.time] = delaySteps

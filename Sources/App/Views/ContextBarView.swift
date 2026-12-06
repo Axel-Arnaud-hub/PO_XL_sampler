@@ -229,6 +229,7 @@ struct ContextBarView: View {
             HStack(spacing: 6) {
                 PillButton(title: "chain", icon: "link", on: state.chainMode, accent: accent) { state.chainMode.toggle() }
                 if !state.project.chain.isEmpty {
+                    PillButton(title: "play chain", on: state.project.chainOn, accent: accent) { state.toggleChainPlayback() }
                     PillButton(title: "clear", accent: accent) { state.clearChain() }
                 }
                 Spacer()
