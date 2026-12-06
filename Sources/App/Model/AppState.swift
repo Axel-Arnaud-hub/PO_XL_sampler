@@ -221,7 +221,16 @@ final class AppState: ObservableObject {
     func padUp(_ index: Int) {
         switch mode {
         case .fx: sc_set_fx(core, Int32(index), 0)
-        case .sounds: if recordingPad != nil { endSampling() }
+        case .sounds:
+            if recordingPad != nil { endSampling() } else { sc_release(core, Int32(padIndex(index)), 0, -1) }
+        case .play:
+            // doigt levé : arrête les notes en boucle « tenu »
+            let pad = selectedPad
+            if project.pads[pad].kind == .drum {
+                sc_release(core, Int32(pad), 0, Int32(index))
+            } else {
+                sc_release(core, Int32(pad), Float(keySemitones(index)), -1)
+            }
         default: break
         }
     }
@@ -241,6 +250,14 @@ final class AppState: ObservableObject {
 
     func preview(_ pad: Int) {
         sc_trigger(core, Int32(pad), 1, 0, -1)
+        // note tenue (boucle ou grain) : on la relâche au bout de 2 s
+        let cfg = project.pads[pad]
+        if (cfg.loop || cfg.playMode == .grain) && cfg.holdSteps == 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self else { return }
+                sc_release(self.core, Int32(pad), 0, -1)
+            }
+        }
     }
 
     func previewSlice(_ pad: Int, _ slice: Int) {
@@ -278,6 +295,10 @@ final class AppState: ObservableObject {
             (.driveMix, c.driveMix), (.lofiBits, c.lofiBits),
             (.lofiRate, c.lofiRate >= 47_900 ? 192_000 : c.lofiRate),
             (.scDepth, c.scDepth), (.scLength, c.scLength), (.scCurve, c.scCurve), (.scMask, Float(c.scMask)),
+            (.mode, Float(c.playMode.rawValue)), (.speed, c.speed), (.sync, c.sync),
+            (.grainSize, c.grainSize), (.grainDensity, c.grainDensity), (.grainSpray, c.grainSpray),
+            (.grainScan, c.grainScan), (.grainSpread, c.grainSpread),
+            (.loop, c.loop ? 1 : 0), (.loopStart, c.loopStart), (.loopEnd, c.loopEnd), (.holdSteps, c.holdSteps),
         ]
         for (param, value) in values { sc_set_pad_param(core, Int32(pad), param.rawValue, value) }
         markDirty()

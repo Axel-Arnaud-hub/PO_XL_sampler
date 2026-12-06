@@ -7,7 +7,7 @@ struct DancerView: View {
     @EnvironmentObject private var state: AppState
     @EnvironmentObject private var live: LiveState
 
-    @State private var frame = DancerView.idle
+    @State private var pose = DancerView.idle
     @State private var grooveIndex = 0
     @State private var hakkenIndex = 0
     @State private var special: [[String]] = []
@@ -63,7 +63,7 @@ struct DancerView: View {
     var body: some View {
         VStack(spacing: -2.5) {
             ForEach(0..<5, id: \.self) { i in
-                Text(frame[i])
+                Text(pose[i])
             }
         }
         .font(Theme.mono(8, .bold))
@@ -79,7 +79,7 @@ struct DancerView: View {
     private func onStep(_ step: Int) {
         guard state.isPlaying, step >= 0 else {
             special = []
-            frame = Self.idle
+            pose = Self.idle
             return
         }
         // tempo rapide : hakken sur chaque croche
@@ -87,13 +87,13 @@ struct DancerView: View {
             special = []
             if step % 2 == 0 {
                 hakkenIndex = (hakkenIndex + 1) % Self.hakken.count
-                frame = Self.hakken[hakkenIndex]
+                pose = Self.hakken[hakkenIndex]
                 if step % 4 == 0, live.peak > 0.9 { hop() }
             }
             return
         }
         if !special.isEmpty {
-            frame = special[specialIndex]
+            pose = special[specialIndex]
             specialIndex += 1
             if specialIndex >= special.count { special = [] }
             return
@@ -106,10 +106,10 @@ struct DancerView: View {
         }
         if step % 4 == 0 {
             grooveIndex = (grooveIndex + 1) % Self.groove.count
-            frame = Self.groove[grooveIndex]
+            pose = Self.groove[grooveIndex]
             if live.peak > 0.9 { hop() }
         } else if step % 4 == 2 {
-            frame = Self.offbeat
+            pose = Self.offbeat
         }
     }
 
@@ -125,14 +125,14 @@ struct DancerView: View {
             guard !state.isPlaying else { continue }
             if Int.random(in: 0..<5) == 0 {
                 for f in Self.wave {
-                    frame = f
+                    pose = f
                     try? await Task.sleep(for: .milliseconds(220))
                 }
             } else {
-                frame = Self.blink
+                pose = Self.blink
                 try? await Task.sleep(for: .milliseconds(150))
             }
-            if !state.isPlaying { frame = Self.idle }
+            if !state.isPlaying { pose = Self.idle }
         }
     }
 }

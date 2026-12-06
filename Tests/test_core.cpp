@@ -131,6 +131,55 @@ int main(){
     char m[64]; snprintf(m,64,"pad poly 4 : 4 voix (%d)",cnt[14]); CHECK(cnt[14]==4,m);
     run(400,peak,bad); sc_pad_voice_counts(c,1,cnt); CHECK(cnt[14]==0,"les voix poly s'éteignent");
     sc_set_pad_poly(c,30,1); }
+  // --- lot 8 : stretch et grain
+  { int ns=48000; std::vector<float> sn(ns); for(int i=0;i<ns;i++) sn[i]=0.5f*sin(2*M_PI*440*i/sr);
+    CHECK(sc_load_sample(c,3,sn.data(),sn.data(),ns)==1,"sample sinus 1 s");
+    const int P=40; sc_set_pad_sample(c,P,3); sc_set_playing(c,0); run(400,peak,bad);
+    auto measure=[&](int maxBlocks, double& hz){ int alive=0; bool b2=false; std::vector<float> cap;
+      for(int b=0;b<maxBlocks;b++){ sc_render(c,ol.data(),orr.data(),256); for(int i=0;i<256;i++){ if(!std::isfinite(ol[i])) b2=true; cap.push_back(ol[i]); }
+        if(sc_active_pads(c,2)&(1u<<8)) alive++; else if(alive>0) break; sc_collect_garbage(c);}
+      bad|=b2; size_t mid=cap.size()/2, W=4096; hz=0;
+      if(cap.size()>W+400){ auto R=[&](int L){ double sc=0; for(size_t k=mid-W/2;k<mid+W/2;k++) sc+=cap[k]*cap[k+L]; return sc; };
+        double r0=R(0); int bl=0; for(int lag=20;lag<200;lag++){ double x=R(lag); if(x>0.8*r0 && x>=R(lag-1) && x>=R(lag+1)){ bl=lag; break; } }
+        if(bl==0) bl=100;
+        double a=R(bl-1), b0=R(bl), c2=R(bl+1); double off=0.5*(a-c2)/(a-2*b0+c2); hz=sr/(bl+off); }
+      // régularité de l'enveloppe au milieu (pas de trous de phase)
+      double mn=1e9,mx=0; for(size_t w=mid-W;w+480<mid+W;w+=480){ double e=0; for(size_t k=w;k<w+480;k++) e+=cap[k]*cap[k]; e=sqrt(e/480); mn=std::min(mn,e); mx=std::max(mx,e);} 
+      printf("   (enveloppe min/max %.2f)\n", mx>0?mn/mx:0);
+      return alive*256.0/sr; };
+    double hz;
+    sc_set_pad_param(c,P,SC_P_MODE,1); sc_set_pad_param(c,P,SC_P_SPEED,0.5f); sc_trigger(c,P,1,0,-1);
+    double d=measure(2000,hz); char m[96]; snprintf(m,96,"stretch x0.5 : %.2f s, %.0f Hz",d,hz); CHECK(d>1.85&&d<2.1&&fabs(hz-440)<15,m);
+    sc_set_pad_param(c,P,SC_P_SPEED,2); sc_trigger(c,P,1,0,-1); d=measure(2000,hz);
+    snprintf(m,96,"stretch x2 : %.2f s, %.0f Hz",d,hz); CHECK(d>0.45&&d<0.6&&fabs(hz-440)<15,m);
+    sc_set_tempo(c,120); sc_set_pad_param(c,P,SC_P_SYNC,16); sc_trigger(c,P,1,0,-1); d=measure(2000,hz);
+    snprintf(m,96,"stretch calé 16 pas à 120 : %.2f s",d); CHECK(d>1.9&&d<2.1,m);
+    sc_set_pad_param(c,P,SC_P_SYNC,0); sc_trigger(c,P,1,12,-1); d=measure(2000,hz);
+    snprintf(m,96,"stretch +12 st : %.0f Hz",hz); CHECK(fabs(hz-880)<30,m);
+    sc_set_pad_param(c,P,SC_P_MODE,2); sc_set_pad_param(c,P,SC_P_GRAIN_SCAN,0); sc_set_pad_param(c,P,SC_P_HOLD_STEPS,8);
+    peak=0; sc_trigger(c,P,1,0,-1); d=measure(2000,hz);
+    snprintf(m,96,"grain figé 8 pas : %.2f s, %.0f Hz",d,hz); CHECK(d>0.95&&d<1.15&&fabs(hz-440)<20&&!bad,m);
+    sc_set_pad_param(c,P,SC_P_GRAIN_SPRAY,1); sc_set_pad_param(c,P,SC_P_GRAIN_SPREAD,1); sc_set_pad_param(c,P,SC_P_GRAIN_DENSITY,8);
+    sc_set_pad_param(c,P,SC_P_GRAIN_SIZE,10); sc_set_pad_param(c,P,SC_P_REVERSE,1);
+    double pk=0; bool bb=false; sc_trigger(c,P,1,-24,-1); run(150,pk,bb); CHECK(!bb&&pk<=1.0,"grain extrême stable");
+    sc_release(c,P,-24,-1); run(100,peak,bad); sc_set_pad_param(c,P,SC_P_HOLD_STEPS,0); sc_set_pad_param(c,P,SC_P_SYNC,0);
+    sc_set_pad_param(c,P,SC_P_MODE,0); sc_set_pad_param(c,P,SC_P_REVERSE,0);
+    // boucle tenue : la note dure tant que le doigt est posé, sans clic au point de boucle
+    sc_set_pad_param(c,P,SC_P_LOOP,1); sc_set_pad_param(c,P,SC_P_LOOP_START,0.2f); sc_set_pad_param(c,P,SC_P_LOOP_END,0.2f+0.00113f*7.3f);
+    run(400,peak,bad); sc_trigger(c,P,1,0,-1); float maxd=0, pv=0; int alive=0;
+    for(int b=0;b<600;b++){ sc_render(c,ol.data(),orr.data(),256); for(int i=0;i<256;i++){ if(b>2) maxd=std::max(maxd,fabsf(ol[i]-pv)); pv=ol[i]; } if(sc_active_pads(c,2)&(1u<<8)) alive++; }
+    char m2[96]; snprintf(m2,96,"boucle tenue 3,2 s (%d blocs), saut max %.3f",alive,maxd); CHECK(alive==600 && maxd<0.12f,m2);
+    sc_release(c,P,0,-1); int after=0; for(int b=0;b<40;b++){ sc_render(c,ol.data(),orr.data(),256); if(sc_active_pads(c,2)&(1u<<8)) after++; }
+    CHECK(after<3,"doigt levé : la boucle s'arrête");
+    sc_set_pad_param(c,P,SC_P_HOLD_STEPS,4); sc_trigger(c,P,1,0,-1); alive=0;
+    for(int b=0;b<400;b++){ sc_render(c,ol.data(),orr.data(),256); if(sc_active_pads(c,2)&(1u<<8)) alive++; else if(alive) break; }
+    snprintf(m2,96,"boucle 4 pas à 120 : %.2f s",alive*256.0/sr); CHECK(alive*256.0/sr>0.45&&alive*256.0/sr<0.56,m2);
+    sc_set_pad_param(c,P,SC_P_MODE,1); sc_set_pad_param(c,P,SC_P_SPEED,0.5f); sc_set_pad_param(c,P,SC_P_HOLD_STEPS,0);
+    sc_set_pad_param(c,P,SC_P_LOOP_END,0.6f); sc_trigger(c,P,1,0,-1); alive=0; bool b3=false;
+    for(int b=0;b<800;b++){ sc_render(c,ol.data(),orr.data(),256); for(int i=0;i<256;i++) if(!std::isfinite(ol[i])) b3=true; if(sc_active_pads(c,2)&(1u<<8)) alive++; }
+    CHECK(alive==800&&!b3,"stretch + boucle tenue");
+    sc_release(c,P,0,-1); run(100,peak,bad);
+    sc_set_pad_param(c,P,SC_P_LOOP,0); sc_set_pad_param(c,P,SC_P_MODE,0); }
   sc_destroy(c);
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

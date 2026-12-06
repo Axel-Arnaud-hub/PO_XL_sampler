@@ -13,6 +13,21 @@ enum PadParam: Int32 {
     case gain = 0, pan, pitch, start, end, attack, release, filter, reso, reverse, reverb
     case delay, driveType, drive, driveTone, driveMix, lofiBits, lofiRate
     case scDepth, scLength, scCurve, scMask
+    case mode, speed, sync, grainSize, grainDensity, grainSpray, grainScan, grainSpread
+    case loop, loopStart, loopEnd, holdSteps
+}
+
+/// Mode de lecture d'un sample (SC_P_MODE).
+enum PlayMode: Int, Codable, CaseIterable, Identifiable {
+    case resample = 0, stretch, grain
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .resample: return "resample"
+        case .stretch: return "stretch"
+        case .grain: return "grain"
+        }
+    }
 }
 
 /// Réglages globaux, dans le même ordre que SC_G_* côté C++.
@@ -115,6 +130,19 @@ struct PadConfig: Codable, Equatable {
     var soloed = false
     var kind = PadKind.melodic
     var poly = 1                // voix simultanées : 1 (mono), 2, 4 ou 8
+    // lecture
+    var playMode = PlayMode.resample
+    var speed: Float = 1        // stretch : vitesse sans changer la hauteur
+    var sync: Float = 0         // stretch : durée calée sur N pas (0 = off) ; grain : durée en pas (0 = auto)
+    var grainSize: Float = 80
+    var grainDensity: Float = 4
+    var grainSpray: Float = 0.05
+    var grainScan: Float = 0.5
+    var grainSpread: Float = 0.2
+    var loop = false
+    var loopStart: Float = 0
+    var loopEnd: Float = 1
+    var holdSteps: Float = 0    // 0 = tant que le pad est tenu
     var slices: [Float] = []   // débuts des slices (0..1), pads batterie
     // effets d'insert
     var delay: Float = 0
@@ -168,6 +196,18 @@ struct PadConfig: Codable, Equatable {
         soloed = try c.decodeIfPresent(Bool.self, forKey: .soloed) ?? d.soloed
         kind = (try? c.decodeIfPresent(PadKind.self, forKey: .kind)) ?? d.kind
         poly = try c.decodeIfPresent(Int.self, forKey: .poly) ?? d.poly
+        playMode = (try? c.decodeIfPresent(PlayMode.self, forKey: .playMode)) ?? d.playMode
+        speed = try c.decodeIfPresent(Float.self, forKey: .speed) ?? d.speed
+        sync = try c.decodeIfPresent(Float.self, forKey: .sync) ?? d.sync
+        grainSize = try c.decodeIfPresent(Float.self, forKey: .grainSize) ?? d.grainSize
+        grainDensity = try c.decodeIfPresent(Float.self, forKey: .grainDensity) ?? d.grainDensity
+        grainSpray = try c.decodeIfPresent(Float.self, forKey: .grainSpray) ?? d.grainSpray
+        grainScan = try c.decodeIfPresent(Float.self, forKey: .grainScan) ?? d.grainScan
+        grainSpread = try c.decodeIfPresent(Float.self, forKey: .grainSpread) ?? d.grainSpread
+        loop = try c.decodeIfPresent(Bool.self, forKey: .loop) ?? d.loop
+        loopStart = try c.decodeIfPresent(Float.self, forKey: .loopStart) ?? d.loopStart
+        loopEnd = try c.decodeIfPresent(Float.self, forKey: .loopEnd) ?? d.loopEnd
+        holdSteps = try c.decodeIfPresent(Float.self, forKey: .holdSteps) ?? d.holdSteps
         slices = try c.decodeIfPresent([Float].self, forKey: .slices) ?? []
         delay = try c.decodeIfPresent(Float.self, forKey: .delay) ?? d.delay
         driveType = try c.decodeIfPresent(Int.self, forKey: .driveType) ?? d.driveType

@@ -49,6 +49,19 @@ enum {
     SC_P_SC_LENGTH,    // sidechain : durée en pas, 0.25..8
     SC_P_SC_CURVE,     // sidechain : 0 remontée rapide .. 1 creux long
     SC_P_SC_MASK,      // sidechain : pas déclencheurs, bits 0..15 (entier stocké en float)
+    SC_P_MODE,         // lecture : 0 resample (hauteur et vitesse liées), 1 stretch, 2 grain
+    SC_P_SPEED,        // stretch : vitesse 0.1..4 sans changer la hauteur (1 = normal)
+    SC_P_SYNC,         // stretch : durée calée sur N pas au tempo (0 = off) ; grain : durée en pas (0 = auto)
+    SC_P_GRAIN_SIZE,   // grain : taille en ms, 10..500
+    SC_P_GRAIN_DENSITY,// grain : recouvrement 1..8 grains à la fois
+    SC_P_GRAIN_SPRAY,  // grain : dispersion de la position 0..1 de la zone
+    SC_P_GRAIN_SCAN,   // grain : vitesse de lecture de la zone -2..2 (0 = figé)
+    SC_P_GRAIN_SPREAD, // grain : dispersion de hauteur et de stéréo 0..1
+    SC_P_LOOP,         // boucle 0/1 (resample et stretch ; le grain boucle toujours)
+    SC_P_LOOP_START,   // début de la boucle, 0..1 du sample
+    SC_P_LOOP_END,     // fin de la boucle, 0..1 du sample
+    SC_P_HOLD_STEPS,   // durée d'une note en boucle ou en grain : 0 = tant que le pad est tenu
+                       // (séquenceur : SC_P_SYNC en grain, sinon 16 pas), sinon N pas
     SC_P_COUNT
 };
 
@@ -99,6 +112,8 @@ void sc_collect_garbage(SamplerCore *core);
 void sc_set_pad_sample(SamplerCore *core, int pad, int sampleId);  // -1 = vide
 void sc_set_pad_param(SamplerCore *core, int pad, int param, float value);
 // slice = -1 : toute la zone ; sinon numéro de slice (pads batterie).
+// Doigt levé : arrête les notes tenues (boucle en mode « tenu ») de ce pad, même note ou slice.
+void sc_release(SamplerCore *core, int pad, float semitones, int slice);
 void sc_trigger(SamplerCore *core, int pad, float velocity, float semitones, int slice);
 // kind : 0 mélodique (les pas mémorisent une transposition), 1 batterie (un numéro de slice).
 void sc_set_pad_kind(SamplerCore *core, int pad, int kind);

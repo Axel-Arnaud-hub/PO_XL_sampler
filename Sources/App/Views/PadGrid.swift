@@ -106,7 +106,7 @@ final class PadGridUIView: UIView {
 final class PadCellView: UIView {
     private let label = UILabel()
     private let sub = UILabel()
-    private let tag = UILabel()
+    private let tagLabel = UILabel()
     private var dots: [CALayer] = []
     private var info = PadCellInfo(label: "")
     private var pressed = false
@@ -121,10 +121,10 @@ final class PadCellView: UIView {
         label.minimumScaleFactor = 0.6
         sub.font = .monospacedSystemFont(ofSize: 9, weight: .regular)
         sub.textAlignment = .right
-        tag.font = .monospacedSystemFont(ofSize: 9, weight: .regular)
+        tagLabel.font = .monospacedSystemFont(ofSize: 9, weight: .regular)
         addSubview(label)
         addSubview(sub)
-        addSubview(tag)
+        addSubview(tagLabel)
         for _ in 0..<8 {
             let d = CALayer()
             d.isHidden = true
@@ -150,7 +150,7 @@ final class PadCellView: UIView {
             sub.textAlignment = .right
             sub.frame = CGRect(x: w / 2, y: 6, width: w / 2 - 7, height: 12)
         }
-        tag.frame = CGRect(x: 7, y: 6, width: w / 2, height: 12)
+        tagLabel.frame = CGRect(x: 7, y: 6, width: w / 2, height: 12)
         layoutDots()
     }
 
@@ -177,7 +177,7 @@ final class PadCellView: UIView {
         info = newInfo
         label.text = info.label
         sub.text = info.sub
-        tag.text = info.tag
+        tagLabel.text = info.tag
         if relayout { setNeedsLayout() }
         redraw(accent: accent)
     }
@@ -230,7 +230,7 @@ final class PadCellView: UIView {
                                           : (info.bright ? r(Theme.uiText) : r(Theme.uiFaint))
         label.textColor = textColor
         sub.textColor = textColor.withAlphaComponent(0.7)
-        tag.textColor = textColor.withAlphaComponent(0.6)
+        tagLabel.textColor = textColor.withAlphaComponent(0.6)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (i, d) in dots.enumerated() where i < info.poly {

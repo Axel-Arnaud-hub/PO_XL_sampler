@@ -42,11 +42,23 @@ struct PadParams {
                                             0.0f,                       // delay
                                             0.0f, 0.5f, 1.0f, 1.0f,     // drive : type, quantité, tonalité, mix
                                             24.0f, 192000.0f,           // lofi : bits, fréquence
-                                            0.0f, 4.0f, 0.5f, 4369.0f}; // sidechain : profondeur, durée, courbe, pas 1-5-9-13
+                                            0.0f, 4.0f, 0.5f, 4369.0f,  // sidechain : profondeur, durée, courbe, pas 1-5-9-13
+                                            0.0f, 1.0f, 0.0f,           // mode, vitesse, sync
+                                            80.0f, 4.0f, 0.05f, 0.5f, 0.2f,  // grain : taille, densité, dispersion, scan, spread
+                                            0.0f, 0.0f, 1.0f, 0.0f};    // boucle : on, début, fin, durée (tenu)
         for (int i = 0; i < SC_P_COUNT; ++i) v[i].store(defaults[i], std::memory_order_relaxed);
     }
     float get(int p) const { return v[p].load(std::memory_order_relaxed); }
 };
+
+// Un grain : une courte fenêtre de Hann lue dans le sample.
+struct Grain {
+    double pos = 0, inc = 1;
+    int age = 0, len = 0;
+    float pl = 1, pr = 1;
+    bool on = false;
+};
+constexpr int kGrains = 16;
 
 struct Voice {
     bool active = false;
@@ -65,6 +77,24 @@ struct Voice {
     uint32_t age = 0;
     bool synth = false;  // voix du synthé de basse
     dsp::BassVoiceDSP bass;
+    // modes stretch (1) et grain (2)
+    int mode = 0;
+    double scan = 0, scanInc = 0;     // position lue dans la zone et avance par sample
+    double grainHop = 1, grainClock = 0;
+    int grainLen = 1024;
+    float spray = 0, spread = 0, grainGain = 1;
+    double pitchRatio = 1;
+    bool grainReverse = false;
+    int64_t life = 0, lifeMax = 0;    // grain : durée de la note
+    uint32_t rng = 1;
+    int lastGrain = -1;
+    // boucle
+    bool loop = false;
+    double loopA = 0, loopB = 0, loopXf = 0;
+    bool gated = false;               // s'arrête au doigt levé
+    float note = 0;
+    int slice = -1;               // stretch : grain précédent, pour aligner le suivant (WSOLA)
+    std::array<Grain, kGrains> grains{};
 };
 
 constexpr int kMaxBlock = 1024;
@@ -271,7 +301,7 @@ struct SamplerCore {
 
     // ---------------------------------------------------------------- voix
     // slice >= 0 : joue seulement ce morceau (pads batterie)
-    void startVoice(int pad, float velocity, float semitones, int slice = -1) {
+    void startVoice(int pad, float velocity, float semitones, int slice = -1, bool fromSeq = false) {
         if (padBass[pad].load(std::memory_order_relaxed)) {
             startBassVoice(pad, velocity, semitones);
             return;
@@ -315,6 +345,11 @@ struct SamplerCore {
         const bool reverse = p.get(SC_P_REVERSE) > 0.5f;
         v.inc = reverse ? -ratio : ratio;
         v.pos = reverse ? v.regionEnd : v.regionStart;
+        v.note = semitones;
+        v.slice = slice;
+        const int mode = static_cast<int>(p.get(SC_P_MODE) + 0.5f);
+        if (mode == 1 || mode == 2) setupGrains(v, p, mode, ratio, reverse);
+        setupLoop(v, p, mode, slice, fromSeq, *buf);
 
         const float gain = p.get(SC_P_GAIN) * clampf(velocity, 0.0f, 1.0f);
         const float pan = clampf(p.get(SC_P_PAN), -1.0f, 1.0f);
@@ -343,6 +378,219 @@ struct SamplerCore {
 
     // Respecte la polyphonie du pad : en mono, coupe la voix précédente (fondu de 3 ms) ;
     // en poly, coupe seulement les plus anciennes au-delà du nombre de voix choisi.
+    // ---------------------------------------------------------------- boucle
+    void setupLoop(Voice &v, const PadParams &p, int mode, int slice, bool fromSeq, const SampleBuffer &buf) {
+        const double samplesPerStepNow = sr * 60.0 / std::max(20.0f, bpm.load(std::memory_order_relaxed)) / 4.0;
+        const float hold = clampf(p.get(SC_P_HOLD_STEPS), 0.0f, 256.0f);
+        const bool wantLoop = p.get(SC_P_LOOP) > 0.5f && slice < 0;
+        if (wantLoop && mode != 2) {
+            double a = clampf(p.get(SC_P_LOOP_START), 0.0f, 1.0f) * (buf.frames - 1);
+            double b = clampf(p.get(SC_P_LOOP_END), 0.0f, 1.0f) * (buf.frames - 1);
+            if (b < a) std::swap(a, b);
+            a = std::max(a, v.regionStart);
+            b = std::min(b, v.regionEnd);
+            if (b - a >= 64) {
+                v.loop = true;
+                v.loopA = a;
+                v.loopB = b;
+                v.loopXf = std::min(0.01 * sr, (b - a) * 0.25);  // fondu enchaîné au point de boucle
+            }
+        }
+        if (v.loop || mode == 2) {
+            if (hold > 0.0f) v.lifeMax = static_cast<int64_t>(hold * samplesPerStepNow);
+            else if (fromSeq) v.lifeMax = v.lifeMax > 0 ? v.lifeMax : static_cast<int64_t>(16 * samplesPerStepNow);
+            else {
+                v.gated = true;  // tenu : jusqu'au doigt levé
+                v.lifeMax = static_cast<int64_t>(120.0 * sr);  // garde-fou
+            }
+        }
+    }
+
+    void releaseNotes(int pad, float semitones, int slice) {
+        for (auto &v : voices)
+            if (v.active && v.gated && !v.stopping && v.pad == pad && v.note == semitones && v.slice == slice) {
+                v.stopping = true;
+                v.fadeInc = 1.0f / std::max(64.0f, v.releaseLen);
+            }
+    }
+
+    inline float readAt(const SampleBuffer &b, double pos, bool right) const {
+        const int last = b.frames - 1;
+        const double fl = std::floor(pos);
+        const int i = std::min(last, std::max(0, static_cast<int>(fl)));
+        const float t = static_cast<float>(pos - fl);
+        const int im1 = std::max(0, i - 1), i1 = std::min(last, i + 1), i2 = std::min(last, i + 2);
+        const float *d = right ? b.right.data() : b.left.data();
+        return dsp::hermite(d[im1], d[i], d[i1], d[i2], t);
+    }
+
+    // ---------------------------------------------------------------- stretch et grain
+    static float rand01(uint32_t &s) {
+        s = s * 1664525u + 1013904223u;
+        return static_cast<float>(s >> 8) * (1.0f / 16777216.0f);
+    }
+
+    void setupGrains(Voice &v, const PadParams &p, int mode, double ratio, bool reverse) {
+        v.mode = mode;
+        v.pitchRatio = ratio;
+        v.grainReverse = reverse;
+        v.rng = v.age * 2654435761u + 12345u;
+        const double regionLen = v.regionEnd - v.regionStart;
+        const double samplesPerStep = sr * 60.0 / std::max(20.0f, bpm.load(std::memory_order_relaxed)) / 4.0;
+        const float sync = clampf(p.get(SC_P_SYNC), 0.0f, 256.0f);
+        if (mode == 1) {
+            // stretch : grains de 70 ms, 4 à la fois, aucune dispersion → la hauteur reste, la durée change
+            double speed = clampf(p.get(SC_P_SPEED), 0.1f, 4.0f);
+            if (sync > 0.0f) speed = regionLen / (sync * samplesPerStep);
+            speed = std::min(8.0, std::max(0.05, speed));
+            v.grainLen = std::max(64, static_cast<int>(0.07 * sr));
+            v.grainHop = v.grainLen / 4.0;
+            v.grainGain = 0.5f;
+            v.spray = 0;
+            v.spread = 0;
+            v.scanInc = reverse ? -speed : speed;
+        } else {
+            const float sizeMs = clampf(p.get(SC_P_GRAIN_SIZE), 10.0f, 500.0f);
+            const float overlap = clampf(p.get(SC_P_GRAIN_DENSITY), 1.0f, 8.0f);
+            v.grainLen = std::max(32, static_cast<int>(sizeMs * 0.001f * sr));
+            v.grainHop = v.grainLen / overlap;
+            v.grainGain = std::min(1.0f, 2.0f / overlap);
+            v.spray = clampf(p.get(SC_P_GRAIN_SPRAY), 0.0f, 1.0f);
+            v.spread = clampf(p.get(SC_P_GRAIN_SPREAD), 0.0f, 1.0f);
+            const double scan = clampf(p.get(SC_P_GRAIN_SCAN), -2.0f, 2.0f);
+            v.scanInc = reverse ? -scan : scan;
+            double life;
+            if (sync > 0.0f) life = sync * samplesPerStep;
+            else if (std::fabs(scan) > 0.05) life = regionLen / std::fabs(scan);
+            else life = 16 * samplesPerStep;
+            v.lifeMax = static_cast<int64_t>(std::min(life, 60.0 * sr));
+        }
+        v.scan = reverse ? v.regionEnd : v.regionStart;
+        v.grainClock = 0;
+        v.life = 0;
+    }
+
+    void spawnGrain(Voice &v) {
+        Grain *g = nullptr;
+        for (auto &gr : v.grains)
+            if (!gr.on) {
+                g = &gr;
+                break;
+            }
+        if (!g) return;
+        const double regionLen = v.regionEnd - v.regionStart;
+        double pos = v.scan;
+        if (v.spray > 0) pos += (rand01(v.rng) * 2.0f - 1.0f) * v.spray * regionLen;
+        if (v.mode == 2) {  // grain : la zone boucle
+            pos = v.regionStart + std::fmod(std::fmod(pos - v.regionStart, regionLen) + regionLen, regionLen);
+        }
+        double inc = v.pitchRatio;
+        float pan = 0;
+        if (v.spread > 0) {
+            inc *= std::pow(2.0, (rand01(v.rng) * 2.0f - 1.0f) * v.spread * 0.5 / 12.0);  // ±0,5 demi-ton max
+            pan = (rand01(v.rng) * 2.0f - 1.0f) * v.spread;
+        }
+        if (v.grainReverse) inc = -inc;
+        // stretch : on cale le nouveau grain sur la suite naturelle du précédent (WSOLA),
+        // sinon les grains se superposent hors phase et le son « phase ».
+        if (v.mode == 1 && v.lastGrain >= 0 && v.grains[v.lastGrain].on)
+            pos = alignGrain(*v.buf, v.grains[v.lastGrain].pos, pos, inc);
+        v.lastGrain = static_cast<int>(g - v.grains.data());
+        g->on = true;
+        g->pos = pos;
+        g->inc = inc;
+        g->age = 0;
+        g->len = v.grainLen;
+        const float angle = (pan + 1.0f) * 0.25f * dsp::kPi;
+        g->pl = std::cos(angle) * 1.41421356f;
+        g->pr = std::sin(angle) * 1.41421356f;
+    }
+
+    // Cherche autour de target la position qui ressemble le plus à la suite du grain précédent.
+    double alignGrain(const SampleBuffer &b, double cont, double target, double inc) const {
+        const int last = b.frames - 1;
+        const int n = 128;               // points comparés
+        const int stride = 2;
+        const int tol = static_cast<int>(0.012 * sr);
+        auto at = [&](double p) -> float {
+            const int i = static_cast<int>(p);
+            if (i < 0 || i > last) return 0.0f;
+            return b.left[i] + b.right[i];
+        };
+        float ref[n];
+        for (int k = 0; k < n; ++k) ref[k] = at(cont + k * stride * inc);
+        double best = target;
+        float bestScore = -1e30f;
+        for (int d = -tol; d <= tol; d += 2) {
+            const double start = target + d;
+            float score = 0;
+            for (int k = 0; k < n; ++k) score += ref[k] * at(start + k * stride * inc);
+            if (score > bestScore) {
+                bestScore = score;
+                best = start;
+            }
+        }
+        return best;
+    }
+
+    // Somme des grains d'une voix ; renvoie false quand la voix est terminée.
+    bool renderGrains(Voice &v, float &l, float &r, float &endGain) {
+        const SampleBuffer &b = *v.buf;
+        const int last = b.frames - 1;
+        endGain = 1.0f;
+        bool spawning = true;
+        if (v.mode == 1) {
+            const double remaining = v.scanInc > 0 ? (v.regionEnd - v.scan) : (v.scan - v.regionStart);
+            if (remaining <= 0) spawning = false;
+            else {
+                const double remainingOut = remaining / std::fabs(v.scanInc);
+                if (remainingOut < v.releaseLen) endGain = static_cast<float>(remainingOut / v.releaseLen);
+            }
+        }
+        if (v.mode == 1 && v.loop) {
+            spawning = true;
+            endGain = 1.0f;
+        }
+        if (spawning) {
+            v.grainClock -= 1.0;
+            if (v.grainClock <= 0) {
+                spawnGrain(v);
+                v.grainClock += v.grainHop;
+            }
+        }
+        l = r = 0;
+        bool any = false;
+        const float twoPiOverLen = 2.0f * dsp::kPi / static_cast<float>(v.grainLen);
+        for (auto &g : v.grains) {
+            if (!g.on) continue;
+            any = true;
+            if (g.pos >= 0 && g.pos < last) {
+                const float w = 0.5f - 0.5f * std::cos(twoPiOverLen * static_cast<float>(g.age));
+                const double fl = std::floor(g.pos);
+                const int i = static_cast<int>(fl);
+                const float t = static_cast<float>(g.pos - fl);
+                const int im1 = std::max(0, i - 1), i1 = std::min(last, i + 1), i2 = std::min(last, i + 2);
+                l += w * g.pl * dsp::hermite(b.left[im1], b.left[i], b.left[i1], b.left[i2], t);
+                r += w * g.pr * dsp::hermite(b.right[im1], b.right[i], b.right[i1], b.right[i2], t);
+            }
+            g.pos += g.inc;
+            if (++g.age >= g.len) g.on = false;
+        }
+        l *= v.grainGain;
+        r *= v.grainGain;
+        v.scan += v.scanInc;
+        if (v.mode == 2) {
+            const double regionLen = v.regionEnd - v.regionStart;
+            if (v.scan > v.regionEnd) v.scan -= regionLen;
+            if (v.scan < v.regionStart) v.scan += regionLen;
+        } else if (v.loop) {
+            const double len = v.loopB - v.loopA;
+            if (v.scanInc > 0 && v.scan >= v.loopB) v.scan -= len;
+            if (v.scanInc < 0 && v.scan <= v.loopA) v.scan += len;
+        }
+        return spawning || any;
+    }
+
     Voice &allocateVoice(int pad) {
         const int poly = std::max(1, padPoly[pad].load(std::memory_order_relaxed));
         for (;;) {
@@ -405,21 +653,51 @@ struct SamplerCore {
             outR += s * v.gainR;
             return;
         }
-        const SampleBuffer &b = *v.buf;
-        const bool forward = v.inc > 0;
-        const double remaining = forward ? (v.regionEnd - v.pos) : (v.pos - v.regionStart);
-        if (remaining <= 0) {
-            v.active = false;
-            return;
+        if (v.lifeMax > 0 && ++v.life >= v.lifeMax && !v.stopping) {
+            v.stopping = true;
+            v.fadeInc = 1.0f / std::max(64.0f, v.releaseLen);
         }
-        const double fl = std::floor(v.pos);
-        const int i = static_cast<int>(fl);
-        const float t = static_cast<float>(v.pos - fl);
-        const int last = b.frames - 1;
-        const int im1 = std::max(0, i - 1), i1 = std::min(last, i + 1), i2 = std::min(last, i + 2);
-        float l = dsp::hermite(b.left[im1], b.left[i], b.left[i1], b.left[i2], t);
-        float r = dsp::hermite(b.right[im1], b.right[i], b.right[i1], b.right[i2], t);
-        v.pos += v.inc;
+        float l, r, endGain = 1.0f;
+        if (v.mode != 0) {
+            if (!renderGrains(v, l, r, endGain)) {
+                v.active = false;
+                return;
+            }
+        } else {
+            const SampleBuffer &b = *v.buf;
+            const bool forward = v.inc > 0;
+            const double remaining = forward ? (v.regionEnd - v.pos) : (v.pos - v.regionStart);
+            if (remaining <= 0) {
+                v.active = false;
+                return;
+            }
+            l = readAt(b, v.pos, false);
+            r = readAt(b, v.pos, true);
+            if (v.loop) {
+                // fondu enchaîné : près de la fin de boucle, on mélange avec le début (et inversement à l'envers)
+                const double len = v.loopB - v.loopA;
+                double a = -1, other = 0;
+                if (forward && v.pos > v.loopB - v.loopXf && v.pos < v.loopB) {
+                    a = (v.pos - (v.loopB - v.loopXf)) / v.loopXf;
+                    other = v.pos - len;
+                } else if (!forward && v.pos < v.loopA + v.loopXf && v.pos > v.loopA) {
+                    a = ((v.loopA + v.loopXf) - v.pos) / v.loopXf;
+                    other = v.pos + len;
+                }
+                if (a >= 0) {
+                    const float ga = std::sqrt(static_cast<float>(a)), gb = std::sqrt(static_cast<float>(1 - a));
+                    l = gb * l + ga * readAt(b, other, false);
+                    r = gb * r + ga * readAt(b, other, true);
+                }
+                v.pos += v.inc;
+                if (forward && v.pos >= v.loopB) v.pos -= len;
+                if (!forward && v.pos <= v.loopA) v.pos += len;
+            } else {
+                v.pos += v.inc;
+                const double releaseSamples = v.releaseLen * std::fabs(v.inc);
+                if (remaining < releaseSamples) endGain = static_cast<float>(remaining / releaseSamples);
+            }
+        }
 
         if (v.filterMode) {
             float lp, hp;
@@ -430,9 +708,7 @@ struct SamplerCore {
         }
 
         if (v.env < 1.0f) v.env = std::min(1.0f, v.env + v.attackInc);
-        float g = v.env;
-        const double releaseSamples = v.releaseLen * std::fabs(v.inc);
-        if (remaining < releaseSamples) g *= static_cast<float>(remaining / releaseSamples);
+        float g = v.env * endGain;
         if (v.stopping) {
             v.fade -= v.fadeInc;
             if (v.fade <= 0) {
@@ -460,8 +736,8 @@ struct SamplerCore {
             }
             if (!padAudible(pad, anySolo)) continue;
             const int note = stepNote[idx].load(std::memory_order_relaxed);
-            if (padKind[pad].load(std::memory_order_relaxed) == 1) startVoice(pad, vel / 255.0f, 0.0f, note);
-            else startVoice(pad, vel / 255.0f, static_cast<float>(note), -1);
+            if (padKind[pad].load(std::memory_order_relaxed) == 1) startVoice(pad, vel / 255.0f, 0.0f, note, true);
+            else startVoice(pad, vel / 255.0f, static_cast<float>(note), -1, true);
         }
         if (metronome.load(std::memory_order_relaxed) && (s % 4) == 0) {
             clickEnv = 0.35f;
@@ -736,8 +1012,12 @@ struct SamplerCore {
         const int tail = qTail.load(std::memory_order_acquire);
         while (head != tail) {
             const TriggerEvent &e = queue[head];
-            startVoice(e.pad, e.velocity, e.semitones, e.slice);
-            if (rec) recordLive(e.pad, e.velocity, e.semitones, e.slice);
+            if (e.velocity < 0) {
+                releaseNotes(e.pad, e.semitones, e.slice);
+            } else {
+                startVoice(e.pad, e.velocity, e.semitones, e.slice);
+                if (rec) recordLive(e.pad, e.velocity, e.semitones, e.slice);
+            }
             head = (head + 1) % kEventQueue;
         }
         qHead.store(head, std::memory_order_release);
@@ -1038,6 +1318,15 @@ void sc_set_pad_param(SamplerCore *core, int pad, int param, float value) {
     if (!core || pad < 0 || pad >= SC_NUM_PADS || param < 0 || param >= SC_P_COUNT) return;
     if (!std::isfinite(value)) return;
     core->params[pad].v[param].store(value, std::memory_order_relaxed);
+}
+
+void sc_release(SamplerCore *core, int pad, float semitones, int slice) {
+    if (!core || pad < 0 || pad >= SC_NUM_PADS) return;
+    const int tail = core->qTail.load(std::memory_order_relaxed);
+    const int next = (tail + 1) % kEventQueue;
+    if (next == core->qHead.load(std::memory_order_acquire)) return;
+    core->queue[tail] = {pad, -1.0f, semitones, slice};
+    core->qTail.store(next, std::memory_order_release);
 }
 
 void sc_trigger(SamplerCore *core, int pad, float velocity, float semitones, int slice) {

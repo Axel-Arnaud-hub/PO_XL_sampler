@@ -85,6 +85,7 @@ struct PadEditorView: View {
                         kindPicker
                         waveformSection
                         if cfg.kind == .drum { chopSection }
+                        playSection
                         polyPicker
                         paramsSection
                         footer
@@ -115,6 +116,66 @@ struct PadEditorView: View {
         }
         .presentationDetents([.medium, .large])
         .presentationBackground(Theme.background)
+    }
+
+    // MARK: lecture : resample / stretch / grain, boucle
+
+    private var showLoop: Bool { cfg.loop && cfg.playMode != .grain && cfg.kind == .melodic }
+
+    private func pills(_ title: String, _ options: [(String, Float)], _ keyPath: WritableKeyPath<PadConfig, Float>) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(Theme.mono(11)).foregroundStyle(Theme.dim)
+            ForEach(options.indices, id: \.self) { i in
+                PillButton(title: options[i].0, on: cfg[keyPath: keyPath] == options[i].1, accent: accent) {
+                    state.project.pads[pad][keyPath: keyPath] = options[i].1
+                    state.applyParams(pad)
+                }
+            }
+            Spacer()
+        }
+    }
+
+    private var playSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                ForEach(PlayMode.allCases) { m in
+                    PillButton(title: m.title, on: cfg.playMode == m, accent: accent) {
+                        state.project.pads[pad].playMode = m
+                        state.applyParams(pad)
+                    }
+                }
+                Spacer()
+            }
+            switch cfg.playMode {
+            case .resample:
+                EmptyView()
+            case .stretch:
+                if cfg.sync == 0 {
+                    ParamSlider(title: "vitesse", value: bind(\.speed), range: 0.1...4) { v in String(format: "x%.2f", v) }
+                }
+                pills("calé", [("off", 0), ("4", 4), ("8", 8), ("16", 16), ("32", 32), ("64", 64)], \.sync)
+            case .grain:
+                ParamSlider(title: "taille", value: bind(\.grainSize), range: 10...500) { v in String(format: "%.0f ms", v) }
+                ParamSlider(title: "densité", value: bind(\.grainDensity), range: 1...8) { v in String(format: "%.1f", v) }
+                ParamSlider(title: "position", value: bind(\.grainSpray), range: 0...1) { v in String(format: "± %.0f %%", v * 100) }
+                ParamSlider(title: "scan", value: bind(\.grainScan), range: -2...2) { v in
+                    abs(v) < 0.03 ? "figé" : String(format: "x%.2f", v)
+                }
+                ParamSlider(title: "spread", value: bind(\.grainSpread), range: 0...1) { v in String(format: "%.0f %%", v * 100) }
+            }
+            if cfg.playMode != .grain && cfg.kind == .melodic {
+                HStack(spacing: 6) {
+                    PillButton(title: "boucle", icon: "repeat", on: cfg.loop, accent: accent) {
+                        state.project.pads[pad].loop.toggle()
+                        state.applyParams(pad)
+                    }
+                    Spacer()
+                }
+            }
+            if cfg.loop || cfg.playMode == .grain {
+                pills("tenue", [("doigt", 0), ("1", 1), ("2", 2), ("4", 4), ("8", 8), ("16", 16)], \.holdSteps)
+            }
+        }
     }
 
     /// Voix simultanées. Les points du pad montrent les voix qui sonnent.
@@ -149,7 +210,9 @@ struct PadEditorView: View {
                 .padding(8)
                 .background(Theme.surface, in: Rectangle())
             WaveformView(peaks: state.peaks(for: pad), start: bind(\.start), end: bind(\.end),
-                         slices: cfg.kind == .drum ? cfg.slices : [], accent: accent)
+                         slices: cfg.kind == .drum ? cfg.slices : [], accent: accent,
+                         loopStart: showLoop ? bind(\.loopStart) : nil,
+                         loopEnd: showLoop ? bind(\.loopEnd) : nil)
                 .frame(height: 110)
             HStack {
                 Text(String(format: "%.2f s", state.duration(for: pad)))

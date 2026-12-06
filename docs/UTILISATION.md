@@ -89,6 +89,17 @@ soit sa hauteur. En mode **jouer**, les pads suivent la gamme. Pour le style
 B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
 `docs/SYNTHE-BASSE.md`.
 
+## Lecture : resample, stretch, grain, boucle
+
+Éditeur du pad, onglet « son » :
+- **resample** : comme le PO-33, hauteur et vitesse liées.
+- **stretch** : la vitesse change sans toucher la hauteur. « calé » ajuste la
+  durée de la zone sur 4 à 64 pas au tempo (comme le stretch de FL Studio).
+- **grain** : taille, densité, position (dispersion), scan (x0 = figé), spread.
+- **boucle** (resample et stretch, pads mélodiques) : les crochets `[ ]` sur la
+  forme d'onde règlent début et fin. « tenue » : doigt (tant que le pad est
+  tenu) ou 1 à 16 pas. Au séquenceur, « doigt » = 16 pas.
+
 ## Polyphonie d'un pad
 
 Dans l'éditeur du pad (onglet « son »), la ligne « voix » choisit combien de
@@ -156,7 +167,7 @@ Si quelque chose plante, envoie-moi le contenu de `journal.txt`.
 
 ## Pas encore dans cette version
 
-Mode stretch, parameter locks, probabilité et micro-timing, mode chanson
-éditable, export WAV et stems pour FL Studio, granulizer,
+Parameter locks, probabilité et micro-timing, mode chanson
+éditable, export WAV et stems pour FL Studio,
 interpolation sinc (la lecture utilise pour l'instant une interpolation de
 Hermite à 4 points), mètre LUFS.
