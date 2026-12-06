@@ -248,6 +248,8 @@ struct PadConfig: Codable, Equatable {
     var scCurve: Float = 0.5
     var scMask = 0x1111         // pas 1, 5, 9, 13
     var sourceDir: String?      // dossier d'où vient le fichier importé (pour rouvrir l'import au même endroit)
+    var sourceRoot: String?     // navigateur : dossier ajouté (id) d'où vient le sample
+    var sourcePath: String?     // navigateur : chemin du fichier dans ce dossier (pour ◀ ▶)
     var kick: KickParams?       // pad joué par le synthé de kick au lieu d'un sample
     var bass: BassParams?       // pad joué par le synthé de basse (temps réel)
 
@@ -317,6 +319,8 @@ struct PadConfig: Codable, Equatable {
         scCurve = try c.decodeIfPresent(Float.self, forKey: .scCurve) ?? d.scCurve
         scMask = try c.decodeIfPresent(Int.self, forKey: .scMask) ?? d.scMask
         sourceDir = try c.decodeIfPresent(String.self, forKey: .sourceDir)
+        sourceRoot = try c.decodeIfPresent(String.self, forKey: .sourceRoot)
+        sourcePath = try c.decodeIfPresent(String.self, forKey: .sourcePath)
         kick = try? c.decodeIfPresent(KickParams.self, forKey: .kick)
         bass = try? c.decodeIfPresent(BassParams.self, forKey: .bass)
     }

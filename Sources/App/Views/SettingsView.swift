@@ -7,6 +7,15 @@ struct SettingsView: View {
     @State private var askSaveAs = false
     @State private var savedNote: String?
     @State private var saveAsName = ""
+    @State private var askStems = false
+    @State private var stemsChain = false
+    @State private var stemsName = ""
+    @State private var stemFiles: StemFiles?
+
+    struct StemFiles: Identifiable {
+        let urls: [URL]
+        var id: String { urls.map(\.path).joined() }
+    }
 
     private var tempo: Binding<Float> {
         Binding(get: { state.project.tempo }, set: { state.setTempo($0) })
@@ -138,6 +147,21 @@ struct SettingsView: View {
                         state.closeProject()
                     }
                 }
+
+                Section("Export") {
+                    Button("Stems · pattern \(state.pattern + 1)") { startStems(chain: false) }
+                        .disabled(state.exporting)
+                    if !state.project.chain.isEmpty {
+                        Button("Stems · chain") { startStems(chain: true) }
+                            .disabled(state.exporting)
+                    }
+                    if state.exporting {
+                        HStack {
+                            ProgressView()
+                            Text("rendering…").foregroundStyle(Theme.dim)
+                        }
+                    }
+                }
             }
             .listStyle(.plain)
             .font(Theme.mono(13))
@@ -148,8 +172,24 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("OK") { dismiss() }
+                        .disabled(state.exporting)
                 }
             }
+            .alert("Stems", isPresented: $askStems) {
+                TextField("name", text: $stemsName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Cancel", role: .cancel) {}
+                Button("Export") {
+                    state.exportStems(chain: stemsChain, name: stemsName) { urls in
+                        if !urls.isEmpty { stemFiles = StemFiles(urls: urls) }
+                    }
+                }
+            }
+            .sheet(item: $stemFiles) { files in
+                ExportPicker(urls: files.urls).ignoresSafeArea()
+            }
+            .interactiveDismissDisabled(state.exporting)
             .alert("Save as", isPresented: $askSaveAs) {
                 TextField("name", text: $saveAsName)
                 Button("Cancel", role: .cancel) {}
@@ -159,6 +199,12 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func startStems(chain: Bool) {
+        stemsChain = chain
+        stemsName = state.project.name
+        askStems = true
     }
 
     /// Retour visible et haptique après une sauvegarde.

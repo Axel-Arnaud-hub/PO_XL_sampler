@@ -41,11 +41,8 @@ struct ContentView: View {
                 .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $showImporter) {
-            // s'ouvre dans le dossier de l'ancien sample du pad (ou du dernier import)
-            AudioPicker(directory: state.importDirectory) { urls in
-                state.importFiles(urls)
-            }
-            .ignoresSafeArea()
+            BrowserView(browser: state.browser)
+                .environmentObject(state)
         }
         .overlay(alignment: .top) {
             if let message = state.message {

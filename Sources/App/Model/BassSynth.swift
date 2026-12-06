@@ -1,6 +1,6 @@
 import Foundation
 
-/// Réglages du synthé de basse (ordre = SC_B_* côté C++). v2 : 38 valeurs.
+/// Réglages du synthé de basse (ordre = SC_B_* côté C++). v3 : 45 valeurs.
 struct BassParams: Codable, Equatable {
     // v1
     var wave = 0               // 0 scie, 1 carré, 2 sinus, 3 triangle
@@ -42,6 +42,14 @@ struct BassParams: Codable, Equatable {
     var osc2Oct = 0
     var osc2Level: Float = -1  // -1 = selon le désaccord (réglages v1)
     var hpf: Float = 20
+    // v3
+    var sustain: Float = 1      // niveau tenu (si decay > 0)
+    var decay: Float = 0        // ms ; 0 = courbe v2 (length + curve)
+    var release: Float = 8      // ms
+    var preDrive: Float = 0     // saturation avant le filtre
+    var gate: Float = 0         // durée en pas (0 = length en ms)
+    var fmIndex: Float = 0.3    // onde FM
+    var fmRatio = 2
     var preset = ""
 
     init() {}
@@ -51,7 +59,8 @@ struct BassParams: Codable, Equatable {
          filterDecay, attack, length, curve, reverse ? 1 : 0, drive, level,
          Float(filterType), pwm, Float(unison), spread, drift, accent, glide, fold, Float(driveType),
          lfoRate, lfoDepth, Float(lfoDest), lfoSync ? 1 : 0, noise, keytrack, Float(subOct), dive, diveTime,
-         Float(osc2Oct), osc2Level, hpf]
+         Float(osc2Oct), osc2Level, hpf,
+         sustain, decay, release, preDrive, gate, fmIndex, Float(fmRatio)]
     }
 
     init(values v: [Float], name: String) {
@@ -68,6 +77,8 @@ struct BassParams: Codable, Equatable {
         lfoSync = at(29, 1) > 0.5; noise = at(30, 0); keytrack = at(31, d.keytrack); subOct = Int(at(32, 0))
         dive = at(33, 0); diveTime = at(34, d.diveTime); osc2Oct = Int(at(35, 0)); osc2Level = at(36, d.osc2Level)
         hpf = at(37, d.hpf)
+        sustain = at(38, d.sustain); decay = at(39, d.decay); release = at(40, d.release)
+        preDrive = at(41, d.preDrive); gate = at(42, d.gate); fmIndex = at(43, d.fmIndex); fmRatio = Int(at(44, 2))
         preset = name
     }
 
@@ -101,11 +112,14 @@ struct BassParams: Codable, Equatable {
         noise = f(.noise, d.noise); keytrack = f(.keytrack, d.keytrack); subOct = i(.subOct, d.subOct)
         dive = f(.dive, d.dive); diveTime = f(.diveTime, d.diveTime); osc2Oct = i(.osc2Oct, d.osc2Oct)
         osc2Level = f(.osc2Level, d.osc2Level); hpf = f(.hpf, d.hpf)
+        sustain = f(.sustain, d.sustain); decay = f(.decay, d.decay); release = f(.release, d.release)
+        preDrive = f(.preDrive, d.preDrive); gate = f(.gate, d.gate); fmIndex = f(.fmIndex, d.fmIndex)
+        fmRatio = i(.fmRatio, d.fmRatio)
         if let name = try? c.decodeIfPresent(String.self, forKey: .preset) { preset = name } else { preset = "" }
     }
 
-    static let waveNames = ["saw", "square", "sine", "tri"]
-    static let filterNames = ["ladder", "303", "12 dB", "band"]
+    static let waveNames = ["saw", "square", "sine", "tri", "fm"]
+    static let filterNames = ["ladder", "303", "12 dB", "band", "formant"]
     static let driveNames = ["tube", "hard", "fuzz"]
     static let lfoDestNames = ["filter", "pitch", "volume", "width"]
 
@@ -116,7 +130,10 @@ struct BassParams: Codable, Equatable {
     static let presets: [BassParams] = [
         make("acid", [0, 0, 0.15, 0, 0, 0, 20, 320, 0.8, 0.7, 170, 1, 105, 0.3, 0, 0.35, 1.13, 1, 0.5, 1, 12, 0.2, 0.9, 60, 0, 0, 2, 0, 0, 1, 0, 0.4, 0, 0, 300, 0, 0, 40]),
         make("donk", [1, 0, 0.2, 0, 1, 12, 18, 650, 0.5, 0.65, 60, 1, 170, 0.6, 0, 0.25, 1.55, 0, 0.32, 1, 12, 0.15, 0.5, 0, 0, 0, 2, 0, 0, 1, 0, 0.3, 0, 0, 300, 0, 0, 20]),
-        make("hardbounce", [0, 9, 0.5, 0, 0, 7, 25, 260, 0.35, 0.75, 90, 1, 220, 0.45, 0, 0.65, 0.98, 0, 0.5, 1, 12, 0.25, 0.5, 0, 0, 0, 2, 0, 0, 1, 0, 0.3, 0, 0, 300, 0, 0.7, 90]),
+        // v3, calés sur les exemples d'Axel (spectre mesuré sur le contretemps) :
+        make("hardbounce", [0, 0, 0, 0, 0, 0, 20, 190, 0.85, 0.45, 40, 1, 300, 0, 0, 0.5, 0.75, 0, 0.5, 1, 12, 0, 0, 0, 0, 1, 2, 0, 0, 1, 0, 0, 0, 0, 300, 0, 0, 60, 1, 150, 10, 0, 1.8, 0.3, 2]),
+        make("1tbsp", [2, 0, 0, 0, 0, 0, 20, 5000, 0, 0, 100, 1, 300, 0, 0, 0.45, 0.65, 2, 0.5, 1, 12, 0, 0, 0, 0, 2, 2, 0, 0, 1, 0, 0, 0, 0, 300, 0, 0, 20, 1, 150, 10, 0, 1.85, 0.3, 2]),
+        make("nanana", [4, 0, 0, 0, 0, 0, 20, 5000, 0, 0.35, 40, 1, 300, 0, 0, 0.3, 0.75, 0, 0.5, 1, 12, 0, 0, 0, 0, 2, 2, 0, 0, 1, 0, 0, 0, 0, 300, 0, 0, 20, 1, 150, 10, 0, 1.85, 0.2, 2]),
         make("B3K", [0, 0, 1, 0, 0, 4, 12, 750, 0.2, 0.5, 110, 1, 150, 0.45, 0, 0.85, 0.9, 0, 0.5, 3, 9, 0.3, 0.5, 0, 0.08, 1, 2, 0, 0, 1, 0, 0.3, 0, 0, 300, 0, 0, 130]),
         make("reese", [0, 24, 0.6, 0, 0, 0, 20, 520, 0.25, 0.15, 300, 8, 950, 0.05, 0, 0.35, 0.92, 0, 0.5, 2, 10, 0.4, 0.5, 0, 0, 0, 0.35, 0.25, 0, 0, 0, 0.3, 0, 0, 300, 0, 0.9, 60]),
         make("hoover", [1, 0, 0.35, 0, 0, -5, 90, 2600, 0.1, 0.2, 300, 6, 1300, 0.15, 0, 0.5, 0.82, 2, 0.3, 7, 28, 0.35, 0.5, 110, 0, 0, 5, 0.35, 3, 0, 0, 0.3, 0, 0, 300, -1, 0.7, 50]),

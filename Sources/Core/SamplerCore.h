@@ -256,7 +256,7 @@ int sc_render_kick(const float *params, int count, double sampleRate, float *out
 
 // --- Synthé de basse (temps réel) ---------------------------------------
 enum {
-    SC_B_WAVE = 0,      // 0 dent de scie, 1 carré, 2 sinus
+    SC_B_WAVE = 0,      // 0 dent de scie, 1 carré, 2 sinus, 3 triangle, 4 FM
     SC_B_DETUNE,        // désaccord de la 2e voix, cents 0..50 (reese)
     SC_B_SUB,           // sinus sur la fondamentale (poids dans le grave) 0..1
     SC_B_OCT_UP,        // couche une octave au-dessus 0..1
@@ -274,7 +274,7 @@ enum {
     SC_B_DRIVE,         // 0..1
     SC_B_LEVEL,         // 0..2
     // v2
-    SC_B_FILTER_TYPE,   // 0 ladder 24 dB, 1 diode (303), 2 12 dB chaud, 3 passe-bande
+    SC_B_FILTER_TYPE,   // 0 ladder 24 dB, 1 diode (303), 2 12 dB chaud, 3 passe-bande, 4 formant (voyelle)
     SC_B_PWM,           // largeur d'impulsion du carré 0.05..0.95
     SC_B_UNISON,        // voix de l'oscillateur 1 : 1..7
     SC_B_SPREAD,        // écart de l'unisson, cents 0..60
@@ -295,6 +295,14 @@ enum {
     SC_B_OSC2_OCT,      // octave du 2e oscillateur -2..2
     SC_B_OSC2_LEVEL,    // 0..1 (-1 = selon le désaccord, comme la v1)
     SC_B_HPF,           // coupe-bas du corps (avant le sub), Hz
+    // v3
+    SC_B_SUSTAIN,       // niveau tenu 0..1 (enveloppe attaque / déclin / tenue / relâche)
+    SC_B_DECAY,         // déclin vers le niveau tenu, ms ; 0 = courbe de volume v2 (SC_B_CURVE)
+    SC_B_RELEASE,       // relâche en fin de note, ms
+    SC_B_PREDRIVE,      // saturation avant le filtre 0..1 (le filtre arrondit les harmoniques ajoutées)
+    SC_B_GATE,          // durée de la note en pas (0 = SC_B_LENGTH en ms)
+    SC_B_FM_INDEX,      // onde FM : profondeur de modulation 0..1 (indice 0..6)
+    SC_B_FM_RATIO,      // onde FM : rapport porteuse / modulante 1..4
     SC_B_COUNT
 };
 // Fait jouer le pad par le synthé de basse (params = SC_B_COUNT valeurs, ou 17 pour un réglage v1 :
@@ -308,6 +316,12 @@ int sc_render_bass(const float *params, int count, double sampleRate, float semi
 // source 0 = un coup du pad (jusqu'à la fin des queues), 1 = la piste du pad dans le pattern,
 // 2 = tout le pattern (une boucle exacte). pattern = -1 : pattern en cours. Renvoie le nombre de frames.
 int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, float *outR, int maxFrames);
+// Stems (export pour FL Studio) : la piste d'un pad sur le pattern (useChain = 0) ou sur toute la
+// chaîne (useChain = 1), avec les fx punch-in enregistrés, en boucle exacte. Même longueur pour tous
+// les pads : sc_stem_frames. sc_pad_has_steps : le pad a-t-il au moins un pas sur cette étendue.
+int sc_stem_frames(SamplerCore *core, int pattern, int useChain);
+int sc_pad_has_steps(SamplerCore *core, int pad, int pattern, int useChain);
+int sc_bounce_stem(SamplerCore *core, int pad, int pattern, int useChain, float *outL, float *outR, int maxFrames);
 
 // --- Analyse (thread UI) --------------------------------------------------
 // Détecte les attaques d'un signal mono. Écrit les positions (en frames)

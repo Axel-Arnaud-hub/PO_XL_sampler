@@ -35,9 +35,23 @@ Tu peux changer le type d'un pad dans **éditer**, et y redécouper le son
 
 ## Importer des fichiers
 
-**Importer** ouvre l'app Fichiers. WAV, AIFF, CAF, FLAC, M4A et MP3 sont acceptés,
-convertis en 48 kHz avec le convertisseur haute qualité d'Apple. Si tu choisis
-plusieurs fichiers, ils remplissent les pads à partir du pad sélectionné.
+**import** ouvre le navigateur de samples, pour le pad sélectionné.
+- « + » ajoute un dossier (ton drumkit, iCloud, sur l'iPhone…). Il reste dans la
+  liste, plus besoin de le rechercher. Appui long sur son nom : « remove ».
+- Tap sur un fichier : il est sélectionné et préécouté (« auto ▶ » pour couper la
+  préécoute). Deuxième tap, ou « load → A1 » : il est chargé sur le pad.
+- ◀ ▶ : charge directement le fichier précédent / suivant du dossier.
+- ★ : met le fichier en favori. Le bouton ★ en haut liste tous les favoris.
+- « files… » : l'ancien explorateur de l'app Fichiers (plusieurs fichiers d'un
+  coup, qui remplissent les pads à partir du pad sélectionné).
+
+Si le pad avait déjà un sample, il garde ses réglages (volume, filtre, effets,
+envois) : seuls le sample, ses bornes et ses chops changent. Dans l'onglet
+sounds, les flèches ◀ ▶ à droite du nom du pad passent au sample voisin du même
+dossier sans ouvrir le navigateur, même pendant la lecture.
+
+WAV, AIFF, CAF, FLAC, M4A et MP3 sont acceptés, convertis en 48 kHz avec le
+convertisseur haute qualité d'Apple.
 Pour le son du PC : exporte un WAV depuis FL Studio, puis AirDrop ou iCloud Drive.
 
 ## Éditer un pad
@@ -56,7 +70,7 @@ un résumé de ses réglages ; touche-le pour l'ouvrir, retouche-le pour le ferm
 - **ENV** : attaque, fondu de fin ;
 - **VOICES** : polyphonie ;
 - **FX** : saturation, lofi, envois vers les bus, sidechain ;
-- **TOOLS** : type (melodic / drum), normalize, → kick synth, copy, clear pad.
+- **TOOLS** : type (melodic / drum), normalize, → kick synth, copy, export, clear pad.
 
 Pads synthé : **SYNTH** remplace PLAY et CHOP. Le fichier d'origine n'est
 jamais modifié.
@@ -68,6 +82,24 @@ Choisis « sound » (sample, slices, synthé, effets, envois) ou « sound + step
 (remplace aussi la séquence du pad de destination dans les 16 patterns), puis
 touche le pad de destination, dans n'importe quelle banque. « cancel » sort
 sans rien coller. Le mute et le solo de la destination ne changent pas.
+
+## Exporter un sample
+
+TOOLS > « export » : tape le nom du fichier, puis choisis le dossier (Fichiers,
+iCloud Drive, clé USB…). Le sample complet du pad est enregistré en WAV 24 bits
+stéréo, tel qu'il est stocké dans le projet (sans les effets ni les réglages du
+pad). Pour un pad kick synth, c'est le kick rendu. Pas d'export pour la basse
+synthé, qui est jouée en temps réel.
+
+## Stems pour FL Studio
+
+Réglages > Export > « Stems · pattern N » (le pattern affiché) ou « Stems ·
+chain » (toute la chaîne, si elle existe). Tape un nom, puis choisis le
+dossier. Un WAV 24 bits stéréo par pad qui a des pas, tous exactement de la
+même longueur (une boucle), avec les effets du pad, ses envois de bus et les fx
+punch-in enregistrés. Les queues de la fin retombent au début, comme pour le
+resample. Les fichiers s'appellent « nom 174bpm A1 kick.wav » : dans FL Studio,
+glisse-les tous dans la playlist au même endroit, au tempo indiqué.
 
 ## Effets par pad (onglet « effets » de l'éditeur)
 
@@ -186,8 +218,10 @@ du doigt, réglages du sampling.
 Loop 16, Loop 12, Loop short, Loop shorter : rejouent en boucle le dernier
 morceau du son (1/16, 1/12, 1/32, 1/64 de mesure). Unison et Unison low :
 doublage désaccordé, la version low ajoute l'octave du dessous. Octave + et
-Octave − : transposent tout le mix. Stutter 4 et 3 : boucles hachées. Reverse :
-rejoue le dernier temps à l'envers. Filtre LP, Filtre HP, Disto (saturation
+Octave − : comme sur le PO-33, les sons sont lus une octave plus haut ou plus
+bas (vitesse x2 / x0,5, sans pitch-shift), y compris ceux qui jouent déjà.
+Stutter 4 et 3 : boucles hachées. Reverse : chaque son déclenché pendant
+l'effet joue à l'envers. Filtre LP, Filtre HP, Disto (saturation
 sans repliement), Reverb (envoie tout le mix dans la reverb), Bitcrush.
 
 **Intensité au doigt** (filtre lp, filtre hp, disto, reverb, bitcrush) : tiens le
@@ -211,8 +245,9 @@ Ton ancien projet est rangé sous « mon projet ».
 
 ## Import
 
-L'explorateur s'ouvre dans le dossier de l'ancien sample du pad choisi, sinon
-dans le dernier dossier utilisé.
+Le navigateur s'ouvre dans le dossier du sample du pad choisi, sinon dans le
+dernier dossier ouvert. « files… » ouvre l'app Fichiers dans le dossier de l'ancien
+sample du pad, sinon dans le dernier dossier utilisé.
 
 ## Sauvegarde
 
@@ -241,7 +276,8 @@ La slice est rejouée quand tu lâches.
 Appui long sur **sampler** (ça vibre) : le bouton passe en **resample**.
 1. Choisis la source en haut : `son` (un coup du pad, avec ses effets et ses
    queues de reverb/delay), `piste` (la séquence du pad dans le pattern, une
-   boucle exacte), `pattern` (tout le pattern, avec les fx punch-in enregistrés).
+   boucle exacte), `pattern` (tout le pattern). `piste` et `pattern` gardent les
+   fx punch-in enregistrés.
 2. `son` / `piste` : touche le pad source. `pattern` : pas besoin.
 3. Touche le pad de destination (tu peux changer de banque entre les deux).
 

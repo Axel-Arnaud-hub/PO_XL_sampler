@@ -89,6 +89,10 @@ struct BassSynthView: View {
                 if bass.wave == 1 {
                     ParamSlider(title: "width", value: bind(\.pwm), range: 0.05...0.95) { String(format: "%.0f %%", $0 * 100) }
                 }
+                if bass.wave == 4 {
+                    ParamSlider(title: "fm depth", value: bind(\.fmIndex), range: 0...1) { String(format: "%.0f %%", $0 * 100) }
+                    ParamSlider(title: "fm ratio", value: intBind(\.fmRatio), range: 1...4, step: 1) { String(format: "x%.0f", $0) }
+                }
                 ParamSlider(title: "unison", value: intBind(\.unison), range: 1...7, step: 1) { String(format: "%.0f", $0) }
                 if bass.unison > 1 {
                     ParamSlider(title: "spread", value: bind(\.spread), range: 0...60) { String(format: "%.0f cents", $0) }
@@ -145,13 +149,27 @@ struct BassSynthView: View {
                 PillButton(title: "reverse", icon: "arrow.left.arrow.right", on: bass.reverse, accent: accent) {
                     change { $0.reverse.toggle() }
                 }
-                ParamSlider(title: "length", value: bind(\.length), range: 40...4000) { String(format: "%.0f ms", $0) }
-                ParamSlider(title: "curve", value: bind(\.curve), range: 0...1) { String(format: "%.0f %%", $0 * 100) }
+                ParamSlider(title: "gate", value: bind(\.gate), range: 0...8, step: 0.05) { v in
+                    v < 0.01 ? "off" : String(format: "%.2f steps", v)
+                }
+                if bass.gate < 0.01 {
+                    ParamSlider(title: "length", value: bind(\.length), range: 40...4000) { String(format: "%.0f ms", $0) }
+                }
                 ParamSlider(title: "attack", value: bind(\.attack), range: 0.5...100) { String(format: "%.1f ms", $0) }
+                ParamSlider(title: "decay", value: bind(\.decay), range: 0...1000) { v in
+                    v < 0.5 ? "off" : String(format: "%.0f ms", v)
+                }
+                if bass.decay >= 0.5 {
+                    ParamSlider(title: "sustain", value: bind(\.sustain), range: 0...1) { String(format: "%.0f %%", $0 * 100) }
+                    ParamSlider(title: "release", value: bind(\.release), range: 2...300) { String(format: "%.0f ms", $0) }
+                } else {
+                    ParamSlider(title: "curve", value: bind(\.curve), range: 0...1) { String(format: "%.0f %%", $0 * 100) }
+                }
             }
 
             group("saturation") {
                 picker(BassParams.driveNames, bass.driveType) { t in change { $0.driveType = t } }
+                ParamSlider(title: "pre drive", value: bind(\.preDrive), range: 0...1) { String(format: "%.0f %%", $0 * 100) }
                 ParamSlider(title: "drive", value: bind(\.drive), range: 0...1) { String(format: "%.0f %%", $0 * 100) }
                 ParamSlider(title: "fold", value: bind(\.fold), range: 0...1) { String(format: "%.0f %%", $0 * 100) }
             }

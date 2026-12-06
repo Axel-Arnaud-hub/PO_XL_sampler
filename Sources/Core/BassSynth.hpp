@@ -62,6 +62,13 @@ inline void bassDefaultsV2(float *p) {
     p[SC_B_OSC2_OCT] = 0;
     p[SC_B_OSC2_LEVEL] = -1;  // -1 : comme la v1 (le 2e oscillateur entre avec le désaccord)
     p[SC_B_HPF] = 20;
+    p[SC_B_SUSTAIN] = 1;
+    p[SC_B_DECAY] = 0;     // 0 : courbe de volume v2
+    p[SC_B_RELEASE] = 8;
+    p[SC_B_PREDRIVE] = 0;
+    p[SC_B_GATE] = 0;
+    p[SC_B_FM_INDEX] = 0.3f;
+    p[SC_B_FM_RATIO] = 2;
 }
 
 struct BassVoiceDSP {
@@ -72,6 +79,8 @@ struct BassVoiceDSP {
     double t = 0;          // secondes depuis le début de la note (enveloppes de hauteur, filtre)
     double tAmp = 0;       // secondes depuis le début (ou la reprise en glissando) de l'amplitude
     float baseFreq = 65.4f, glideFrom = 0, glideCur = 0;
+    float octMul = 1;      // fx octave (punch-in) : x2 / x0,5 sur la note en cours
+    float fmIndex = 0, fmRatio = 2, fmNow = 0;  // fmNow : indice du moment (l'enveloppe de filtre l'ouvre aussi)
     float vel = 1, accent = 0;
     float ph1[kUni]{}, uniDet[kUni]{};
     float ph2 = 0, phSub = 0, lfoPh = 0;
@@ -81,6 +90,7 @@ struct BassVoiceDSP {
     float s1 = 0, s2 = 0, s3 = 0, s4 = 0, fbHp = 0;  // filtre
     float g = 0.1f, k = 0;
     float hpZ = 0, hpA = 0;                   // coupe-bas du corps
+    float fa1[2]{}, fa2[2]{}, fa3[2]{}, fk[2]{}, fic1[2]{}, fic2[2]{};  // formant : deux passe-bande résonants
     float dcX = 0, dcY = 0;
     float fir[kTaps * 2]{};                   // décimation ×2
     int firPos = 0;
@@ -146,6 +156,10 @@ struct BassVoiceDSP {
         for (float &h : firH) h = static_cast<float>(h / sum);
         coefCounter = 0;
         length = clampf(p[SC_B_LENGTH], 30.0f, 8000.0f) * 0.001f;
+        fmIndex = clampf(p[SC_B_FM_INDEX], 0.0f, 1.0f) * 6.0f;
+        fmRatio = std::round(clampf(p[SC_B_FM_RATIO], 1.0f, 4.0f));
+        if (p[SC_B_GATE] > 0.01f) length = clampf(p[SC_B_GATE], 0.05f, 64.0f) * stepSec;
+        for (int i = 0; i < 2; ++i) fic1[i] = fic2[i] = 0;
         done = false;
     }
 
@@ -159,6 +173,7 @@ struct BassVoiceDSP {
         vel = clampf(velocity, 0.0f, 1.0f);
         accent = vel > 0.8f ? clampf(p[SC_B_ACCENT], 0.0f, 1.0f) : 0.0f;
         tAmp = std::max(0.0005f, p[SC_B_ATTACK] * 0.001f);  // pas de nouvelle attaque
+        if (p[SC_B_DECAY] > 0.5f) tAmp += 4.0 * p[SC_B_DECAY] * 0.001f;  // reprise au niveau tenu
         done = false;
     }
 
@@ -176,6 +191,8 @@ struct BassVoiceDSP {
             }
             case 2: return std::sin(2.0f * kPi * phase);
             case 3: return 4.0f * std::fabs(phase - 0.5f) - 1.0f;  // triangle (peu d'harmoniques, repliement négligeable)
+            case 4:  // FM à 2 opérateurs : porteuse à fmRatio x la note, modulée à la note (le grave reste sur la note)
+                return std::sin(2.0f * kPi * fmRatio * phase + fmNow * std::sin(2.0f * kPi * phase));
             default: return 2.0f * phase - 1.0f - polyblep(phase, dt);
         }
     }
@@ -253,7 +270,7 @@ struct BassVoiceDSP {
             }
             walk += (walkTarget - walk) * (6.0f / sr);
         }
-        f *= std::pow(2.0f, (semis + drift * 4.0f * walk / 100.0f) / 12.0f);
+        f *= octMul * std::pow(2.0f, (semis + drift * 4.0f * walk / 100.0f) / 12.0f);
 
         // ---- enveloppes
         const float attack = std::max(0.0005f, p[SC_B_ATTACK] * 0.001f);
@@ -261,6 +278,16 @@ struct BassVoiceDSP {
         if (reverse) {
             amp = std::pow(x, 1.5f) * std::min(1.0f, (1.0f - x) * length / 0.004f);  // monte puis coupe net
             fenv = x * x;
+        } else if (p[SC_B_DECAY] > 0.5f) {
+            // attaque, déclin vers le niveau tenu, tenue, relâche courte en fin de note
+            const float sus = clampf(p[SC_B_SUSTAIN], 0.0f, 1.0f);
+            const float dec = std::max(0.002f, p[SC_B_DECAY] * 0.001f);
+            const float rel = std::max(0.002f, p[SC_B_RELEASE] * 0.001f);
+            amp = ta < attack ? ta / attack : sus + (1.0f - sus) * std::exp(-(ta - attack) / dec);
+            const float remain = (1.0f - x) * length;
+            if (remain < rel) amp *= remain / rel;
+            const float fd = std::max(0.002f, p[SC_B_FDECAY] * 0.001f * (1.0f - 0.5f * accent));
+            fenv = std::exp(-tf / fd);
         } else {
             const float curveExp = 0.3f + clampf(p[SC_B_CURVE], 0.0f, 1.0f) * 3.7f;
             amp = std::min(1.0f, ta / attack) * std::pow(1.0f - x, curveExp);
@@ -281,10 +308,22 @@ struct BassVoiceDSP {
             g = 1.0f - std::exp(-2.0f * kPi * cutoff / sr2);
             const float reso = clampf(p[SC_B_RESO] + 0.25f * accent, 0.0f, 1.0f);
             k = ftype == 2 ? reso * 1.9f : reso * 4.1f;
+            if (ftype == 4) {  // formant : F1 = coupure, F2 = 2,6 x F1 (voyelle « a / o »)
+                const float q = 0.8f + reso * 9.0f;
+                for (int i = 0; i < 2; ++i) {
+                    const float fc = std::min(cutoff * (i == 0 ? 1.0f : 2.6f), 0.4f * sr2);
+                    const float gg = std::tan(kPi * fc / sr2);
+                    fk[i] = 1.0f / q;
+                    fa1[i] = 1.0f / (1.0f + gg * (gg + fk[i]));
+                    fa2[i] = gg * fa1[i];
+                    fa3[i] = gg * fa2[i];
+                }
+            }
         }
 
         // ---- deux échantillons à 96 kHz, puis décimation
         const int wave = static_cast<int>(p[SC_B_WAVE] + 0.5f);
+        if (wave == 4) fmNow = fmIndex + 4.0f * (clampf(p[SC_B_FENV], 0.0f, 1.0f) + 0.5f * accent) * fenv;
         float pw = clampf(p[SC_B_PWM], 0.05f, 0.95f);
         if (lfoDest == 3) pw = clampf(pw + 0.4f * lfo, 0.05f, 0.95f);
         const int uni = std::max(1, std::min(kUni, static_cast<int>(p[SC_B_UNISON] + 0.5f)));
@@ -299,6 +338,9 @@ struct BassVoiceDSP {
         const float foldAmt = clampf(p[SC_B_FOLD], 0.0f, 1.0f);
         const int dtype = static_cast<int>(p[SC_B_DRIVE_TYPE] + 0.5f);
         const float drive = clampf(p[SC_B_DRIVE], 0.0f, 1.0f);
+        const float pre = clampf(p[SC_B_PREDRIVE], 0.0f, 1.0f);
+        const float preG = dbToGain(pre * 26.0f);
+        const float preNorm = 1.0f / std::max(0.35f, ftanh(std::min(3.0f, preG * 0.6f)));
         float out2[2];
         for (int h = 0; h < 2; ++h) {
             float s = 0;
@@ -324,6 +366,7 @@ struct BassVoiceDSP {
                 }
             }
             if (noise > 0) s += noise * 0.5f * rnd();
+            if (pre > 0.001f) s = ftanh(s * preG) * preNorm * 0.8f;  // saturation avant le filtre
 
             // filtre en échelle non linéaire
             float y;
@@ -340,6 +383,17 @@ struct BassVoiceDSP {
                 s1 += g * (u - ftanh(s1));
                 s2 += g * (ftanh(s1) - ftanh(s2));
                 y = s2 * (1.0f + 0.3f * k);
+            } else if (ftype == 4) {  // formant : deux passe-bande résonants en parallèle
+                float bp[2];
+                for (int i = 0; i < 2; ++i) {
+                    const float v3 = s - fic2[i];
+                    const float v1 = fa1[i] * fic1[i] + fa2[i] * v3;
+                    const float v2 = fic2[i] + fa2[i] * fic1[i] + fa3[i] * v3;
+                    fic1[i] = 2.0f * v1 - fic1[i];
+                    fic2[i] = 2.0f * v2 - fic2[i];
+                    bp[i] = v1 * fk[i] * 2.0f;  // gain unité au sommet (x2)
+                }
+                y = ftanh(bp[0] + 0.7f * bp[1]);
             } else {  // ladder 24 dB (ou passe-bande)
                 const float u = ftanh(s * (1.0f + 0.25f * k) - k * s4);  // compensation du grave
                 s1 += g * (u - ftanh(s1));

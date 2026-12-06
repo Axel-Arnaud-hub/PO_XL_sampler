@@ -30,3 +30,14 @@ struct AudioPicker: UIViewControllerRepresentable {
         }
     }
 }
+
+/// Enregistre une copie du fichier dans le dossier choisi (app Fichiers, iCloud, etc.).
+struct ExportPicker: UIViewControllerRepresentable {
+    let urls: [URL]
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        UIDocumentPickerViewController(forExporting: urls, asCopy: true)
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}

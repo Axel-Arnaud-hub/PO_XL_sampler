@@ -60,6 +60,7 @@ final class LiveState: ObservableObject {
 final class AppState: ObservableObject {
     let audio = AudioEngine()
     let live = LiveState()
+    let browser = SampleBrowser()
 
     @Published var project = Project()
     @Published private(set) var projectID: String?   // dossier du projet ouvert
@@ -85,6 +86,7 @@ final class AppState: ObservableObject {
     @Published var recordingPad: Int?
     @Published var stepsVersion = 0
     @Published var message: String?
+    @Published var exporting = false       // stems en cours de rendu
     @Published var soloMode = false
     @Published var chainMode = false
     @Published var velocityByPosition = false
@@ -1007,6 +1009,74 @@ final class AppState: ObservableObject {
         save()
     }
 
+    // MARK: - Navigateur de samples
+
+    /// Charge un fichier du navigateur sur le pad. Un pad qui a déjà un sample garde ses réglages
+    /// (volume, filtre, effets, envois…) : seuls le sample, ses bornes et ses chops changent.
+    func loadFromBrowser(root: UUID, path: String, pad: Int) {
+        guard let url = browser.fileURL(root: root, path: path) else {
+            message = "folder not found"
+            return
+        }
+        do {
+            let data = try SampleIO.load(url: url, targetRate: audio.sampleRate)
+            let name = url.deletingPathExtension().lastPathComponent.lowercased()
+            let old = project.pads[pad]
+            try storeAndAssign(data, name: name, pad: pad)
+            if old.sampleFile != nil, old.kick == nil, old.bass == nil {
+                let fresh = project.pads[pad]
+                var cfg = old
+                cfg.sampleFile = fresh.sampleFile
+                cfg.name = name
+                cfg.start = 0
+                cfg.end = 1
+                cfg.loopStart = 0
+                cfg.loopEnd = 1
+                cfg.slices = fresh.slices
+                cfg.sliceEnds = []
+                cfg.chopBpm = fresh.chopBpm
+                project.pads[pad] = cfg
+                apply(pad)
+            }
+            project.pads[pad].sourceRoot = root.uuidString
+            project.pads[pad].sourcePath = path
+            project.pads[pad].sourceDir = url.deletingLastPathComponent().path
+            markDirty()
+        } catch {
+            message = "\(url.lastPathComponent) : \(error.localizedDescription)"
+            Log.write(message ?? "")
+        }
+    }
+
+    /// Origine du sample du pad dans le navigateur, si son dossier est toujours là.
+    func browserSource(_ pad: Int) -> (root: UUID, path: String)? {
+        let cfg = project.pads[pad]
+        guard cfg.kick == nil, cfg.bass == nil, cfg.sampleFile != nil,
+              let r = cfg.sourceRoot.flatMap(UUID.init(uuidString:)), let p = cfg.sourcePath,
+              browser.roots.contains(where: { $0.id == r }) else { return nil }
+        return (r, p)
+    }
+
+    /// ◀ ▶ : charge le fichier voisin du même dossier sur le pad choisi, réglages gardés.
+    func swapSample(_ delta: Int) {
+        let pad = selectedPad
+        guard let src = browserSource(pad) else { return }
+        let files = browser.siblings(root: src.root, path: src.path)
+        guard !files.isEmpty else { return }
+        let i = files.firstIndex(of: src.path) ?? 0
+        let next = files[(i + delta + files.count) % files.count]
+        loadFromBrowser(root: src.root, path: next, pad: pad)
+        if !isPlaying { preview(pad) }
+    }
+
+    /// Position du sample dans son dossier, « 3/8 ».
+    func swapPosition(_ pad: Int) -> String? {
+        guard let src = browserSource(pad) else { return nil }
+        let files = browser.siblings(root: src.root, path: src.path)
+        guard let i = files.firstIndex(of: src.path) else { return nil }
+        return "\(i + 1)/\(files.count)"
+    }
+
     // MARK: - Import
 
     func importFiles(_ urls: [URL]) {
@@ -1087,6 +1157,90 @@ final class AppState: ObservableObject {
         apply(pad)
         releaseUnusedSamples()
         markDirty()
+    }
+
+    /// Écrit le sample du pad en WAV dans un dossier temporaire, sous le nom donné,
+    /// pour que l'utilisateur le range où il veut (Fichiers).
+    func exportSample(_ pad: Int, name: String) -> URL? {
+        guard let file = project.pads[pad].sampleFile else { return nil }
+        let data: AudioData
+        if let kick = project.pads[pad].kick {
+            data = kick.render(sampleRate: audio.sampleRate)
+        } else {
+            guard let d = try? SampleIO.load(url: samplesDir.appendingPathComponent(file), targetRate: audio.sampleRate) else {
+                Log.write("Export impossible : \(file) illisible")
+                return nil
+            }
+            data = d
+        }
+        let base = Self.fileSafe(name, fallback: "sample")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Export", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(base + ".wav")
+        do {
+            try SampleIO.writeWav(data, to: url)
+            return url
+        } catch {
+            Log.write("Export impossible : \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    static func fileSafe(_ name: String, fallback: String) -> String {
+        var base = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        for ch in ["/", "\\", ":", "?", "*", "\"", "<", ">", "|"] { base = base.replacingOccurrences(of: ch, with: "-") }
+        if base.lowercased().hasSuffix(".wav") { base = String(base.dropLast(4)) }
+        return base.isEmpty ? fallback : base
+    }
+
+    /// Stems pour FL Studio : un WAV 24 bits par pad qui a des pas, tous de la même longueur
+    /// (le pattern affiché, ou toute la chaîne), avec les fx punch-in enregistrés.
+    /// Rendu hors temps réel en arrière-plan ; `done` reçoit les fichiers (vide si rien à exporter).
+    func exportStems(chain: Bool, name: String, done: @escaping ([URL]) -> Void) {
+        let core = self.core
+        let sr = audio.sampleRate
+        let pat = Int32(pattern)
+        let useChain: Int32 = chain && !project.chain.isEmpty ? 1 : 0
+        let pads = (0..<Layout.pads).filter { sc_pad_has_steps(core, Int32($0), pat, useChain) == 1 }
+        guard !pads.isEmpty else {
+            message = "no steps to export"
+            done([])
+            return
+        }
+        let prefix = Self.fileSafe(name, fallback: "stems") + " \(Int(project.tempo.rounded()))bpm"
+        let names = pads.map { pad -> String in
+            let n = project.pads[pad].name.trimmingCharacters(in: .whitespaces)
+            return Self.fileSafe(n.isEmpty ? padLabel(pad) : "\(padLabel(pad)) \(n)", fallback: padLabel(pad))
+        }
+        exporting = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let frames = Int(sc_stem_frames(core, pat, useChain))
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Stems", isDirectory: true)
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var urls: [URL] = []
+            if frames > 0 {
+                for (i, pad) in pads.enumerated() {
+                    var l = [Float](repeating: 0, count: frames)
+                    var r = [Float](repeating: 0, count: frames)
+                    let n = Int(sc_bounce_stem(core, Int32(pad), pat, useChain, &l, &r, Int32(frames)))
+                    guard n == frames else { continue }
+                    let url = dir.appendingPathComponent("\(prefix) \(names[i]).wav")
+                    do {
+                        try SampleIO.writeWav(AudioData(left: l, right: r, sampleRate: sr), to: url)
+                        urls.append(url)
+                    } catch {
+                        Log.write("Stem impossible (\(names[i])) : \(error.localizedDescription)")
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self?.exporting = false
+                if urls.isEmpty { self?.message = "export failed" }
+                done(urls)
+            }
+        }
     }
 
     func normalizePad(_ pad: Int) {

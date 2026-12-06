@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "Buses.hpp"
 #include "SamplerCore.h"
+#include "BassSynth.hpp"
 #include <cstdio>
 #include <cmath>
 #include <vector>
@@ -299,6 +300,35 @@ int main(){
     int f2=sc_bounce(b,5,2,0,oL.data(),oR.data(),(int)oL.size());
     float pk2=0; for(int i=12000;i<12600;i++) pk2=std::max(pk2,fabsf(oL[i]));
     snprintf(m,128,"resample pattern : %d frames, pad voisin présent (%.2f)",f2,pk2); CHECK(f2==96000 && pk2>0.05f,m);
+    // resample piste : avec les fx punch-in enregistrés (ici octave down sur tout le pattern)
+    sc_bounce(b,5,1,0,oL.data(),oR.data(),(int)oL.size());
+    std::vector<float> dry(oL.begin(),oL.begin()+f1);
+    sc_bounce(b,5,1,0,oL.data(),oR.data(),(int)oL.size());
+    float same=0; for(int i=0;i<f1;i++) same=std::max(same,fabsf(oL[i]-dry[i]));
+    for(int st=0;st<16;st++) sc_set_fx_automation(b,0,st,1<<SC_FX_LOWPASS);
+    int f1b=sc_bounce(b,5,1,0,oL.data(),oR.data(),(int)oL.size());
+    double ed=0,ew=0; for(int i=0;i<f1b;i++){ ed+=dry[i]*dry[i]; ew+=(oL[i]-dry[i])*(oL[i]-dry[i]); }
+    for(int st=0;st<16;st++) sc_set_fx_automation(b,0,st,0);
+    snprintf(m,128,"resample piste avec lp enregistré : énergie %.1f, écart %.1f (rendu stable %.4f)",ed,ew,same);
+    CHECK(f1b==96000 && same<1e-6f && ew>ed*0.1,m);
+    // stems : même longueur pour tous, piste seule, pattern ou chaîne
+    { int fr=sc_stem_frames(b,0,0);
+      CHECK(fr==96000 && sc_pad_has_steps(b,5,0,0) && sc_pad_has_steps(b,6,0,0) && !sc_pad_has_steps(b,7,0,0),"stems : longueur et pads utilisés");
+      std::vector<float> sL(fr),sR(fr); int n5=sc_bounce_stem(b,5,0,0,sL.data(),sR.data(),fr);
+      sc_bounce(b,5,1,0,oL.data(),oR.data(),(int)oL.size());
+      float d=0; for(int i=0;i<fr;i++) d=std::max(d,fabsf(sL[i]-oL[i]));
+      int n6=sc_bounce_stem(b,6,0,0,sL.data(),sR.data(),fr);
+      float at2=0,at0=0; for(int i=0;i<600;i++){ at2=std::max(at2,fabsf(sL[12000+i])); at0=std::max(at0,fabsf(sL[i])); }
+      snprintf(m,128,"stem pattern : %d/%d frames, = resample piste (%.5f), pad 6 au pas 3 %.2f, rien au pas 1 %.3f",n5,n6,d,at2,at0);
+      CHECK(n5==fr && n6==fr && d<1e-6f && at2>0.05f && at0<0.01f,m);
+      sc_set_pattern_length(b,1,16); sc_set_step(b,1,6,0,1,0);
+      int ch[2]={0,1}; sc_set_chain(b,ch,2);
+      int fc=sc_stem_frames(b,0,1); std::vector<float> cL(fc),cR(fc);
+      int nc=sc_bounce_stem(b,6,0,1,cL.data(),cR.data(),fc);
+      float p1=0,p2=0; for(int i=0;i<600;i++){ p1=std::max(p1,fabsf(cL[12000+i])); p2=std::max(p2,fabsf(cL[96000+i])); }
+      snprintf(m,128,"stem chaîne : %d frames (attendu 192000), pattern 1 %.2f, pattern 2 %.2f",nc,p1,p2);
+      CHECK(fc==192000 && nc==fc && p1>0.05f && p2>0.05f && sc_pad_has_steps(b,6,0,1),m);
+      sc_set_chain(b,nullptr,0); }
     CHECK(!sc_is_playing(b),"le moteur principal n'est pas lancé par le resample");
     sc_destroy(b); }
   // bus d'effets : convolution exacte, reverb, delay calé, routage, charge
@@ -375,6 +405,35 @@ int main(){
     auto zc=[&](int a,int z){ int c=0; for(int i=a+1;i<z;i++) if((L[i-1]<0)!=(L[i]<0)) c++; return c*48000.0/(2.0*(z-a)); };
     double fEarly=zc(0,1200), fLate=zc(24000,36000); int voices=0; int counts[16]; sc_pad_voice_counts(b,0,counts); voices=counts[2];
     snprintf(m,96,"glissando : %.0f Hz → %.0f Hz, %d voix",fEarly,fLate,voices); CHECK(fLate>1.8*65 && fLate<2.2*65 && voices==1,m);
+    sc_destroy(b); }
+  // basse v3 : enveloppe tenue, durée en pas, onde FM, filtre formant, saturation avant le filtre
+  { float v[SC_B_COUNT]; dsp::bassDefaultsV2(v);
+    float base[38]={0,0,0,0,0,0,20,190,0.85f,0.45f,40,1,300,0,0,0.5f,0.75f,0,0.5f,1,12,0,0,0,0,1,2,0,0,1,0,0,0,0,300,0,0,60};
+    for(int i=0;i<38;i++) v[i]=base[i];
+    v[SC_B_SUSTAIN]=1; v[SC_B_DECAY]=150; v[SC_B_RELEASE]=10; v[SC_B_GATE]=1.8f;
+    std::vector<float> o(96000); int n=sc_render_bass(v,SC_B_COUNT,48000,0,o.data(),96000);
+    auto rms=[&](int a,int b){ double e=0; for(int i=a;i<b;i++) e+=o[i]*o[i]; return std::sqrt(e/(b-a)); };
+    char m[160]; snprintf(m,160,"basse v3 tenue : %d frames (attendu 10800), début %.3f, fin %.3f",n,rms(1000,3000),rms(7000,9000));
+    CHECK(n>=10700 && n<=10800 && rms(7000,9000)>0.6*rms(1000,3000),m);
+    bool fin=true; float mx=0;
+    for(int w:{0,4}) for(int ft:{0,4}) for(float pre:{0.0f,1.0f}) {
+      v[SC_B_WAVE]=w; v[SC_B_FILTER_TYPE]=ft; v[SC_B_PREDRIVE]=pre; v[SC_B_FM_INDEX]=1; v[SC_B_RESO]=1; v[SC_B_FENV]=1;
+      int k=sc_render_bass(v,SC_B_COUNT,48000,-24,o.data(),96000); for(int i=0;i<k;i++){ if(!std::isfinite(o[i])) fin=false; mx=std::max(mx,fabsf(o[i])); } }
+    snprintf(m,160,"basse v3 : FM / formant / pré-saturation finis, crête %.2f",mx); CHECK(fin && mx<4 && mx>0.05f,m); }
+  // fx octave + / − : la lecture monte / descend d'une octave (rééchantillonnage, voix en cours comprises)
+  { auto*b=sc_create(48000); const int n=96000; std::vector<float> S(n);
+    for(int i=0;i<n;i++) S[i]=0.5f*sinf(2*(float)M_PI*220.0f*i/48000.0f);
+    sc_load_sample(b,1,S.data(),S.data(),n); sc_set_pad_sample(b,0,1); sc_set_pad_param(b,0,SC_P_MODE,0);
+    std::vector<float> L(9600),R(9600);
+    auto take=[&](){ for(int p=0;p<9600;p+=256) sc_render(b,&L[p],&R[p],std::min(256,9600-p)); };
+    auto zc=[&](){ int c=0; for(int i=2401;i<9600;i++) if((L[i-1]<0)!=(L[i]<0)) c++; return c*48000.0/(2.0*7199); };
+    sc_trigger(b,0,1,0,-1); take(); double f0=zc();
+    sc_set_fx(b,SC_FX_OCTAVE_UP,1); take(); double fUpLive=zc();
+    sc_stop_all(b); take(); sc_trigger(b,0,1,0,-1); take(); double fUp=zc(); sc_set_fx(b,SC_FX_OCTAVE_UP,0); take(); double fBack=zc();
+    sc_stop_all(b); take(); sc_set_fx(b,SC_FX_OCTAVE_DOWN,1); sc_trigger(b,0,1,0,-1); take(); double fDown=zc(); sc_set_fx(b,SC_FX_OCTAVE_DOWN,0);
+    char m[160]; snprintf(m,160,"fx octave : %.0f Hz, + en cours %.0f, + au départ %.0f, relâché %.0f, − %.0f",f0,fUpLive,fUp,fBack,fDown);
+    auto near=[](double f,double t){ return fabs(f-t)<t*0.03; };
+    CHECK(near(f0,220)&&near(fUpLive,440)&&near(fUp,440)&&near(fBack,220)&&near(fDown,110),m);
     sc_destroy(b); }
   // effet reverse (comme le PO-33) : chaque son déclenché pendant l'effet joue à l'envers
   { auto*b=sc_create(48000); const int n=9600; std::vector<float> L(n),R(n);

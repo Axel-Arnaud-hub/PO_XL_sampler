@@ -29,6 +29,14 @@ struct PadEditorView: View {
     let pad: Int
     @State private var sensitivity: Float = 0.5
     @State private var open: EditorSection? = .main
+    @State private var askExport = false
+    @State private var exportName = ""
+    @State private var exportFile: ExportFile?
+
+    struct ExportFile: Identifiable {
+        let url: URL
+        var id: String { url.path }
+    }
 
     enum EditorSection: String, CaseIterable, Identifiable {
         case synth, main, play, chop, filter, env, voices, fx, tools
@@ -113,6 +121,18 @@ struct PadEditorView: View {
         }
         .presentationDetents([.large])
         .presentationBackground(Theme.background)
+        .alert("export", isPresented: $askExport) {
+            TextField("name", text: $exportName)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("cancel", role: .cancel) {}
+            Button("export") {
+                if let url = state.exportSample(pad, name: exportName) { exportFile = ExportFile(url: url) }
+            }
+        }
+        .sheet(item: $exportFile) { file in
+            ExportPicker(urls: [file.url]).ignoresSafeArea()
+        }
     }
 
     // MARK: en-tête fixe : nom + forme d'onde
@@ -393,14 +413,24 @@ struct PadEditorView: View {
     private var toolsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !isSynth { kindPicker }
-            HStack(spacing: 6) {
-                if !isSynth {
+            if !isSynth {
+                HStack(spacing: 6) {
                     PillButton(title: "normalize", accent: accent) { state.normalizePad(pad) }
                     PillButton(title: "→ kick synth", accent: accent) { state.makeKick(pad: pad) }
+                    Spacer()
                 }
+            }
+            HStack(spacing: 6) {
                 PillButton(title: "copy", icon: "doc.on.doc", accent: accent) {
                     state.beginCopy(from: pad)
                     dismiss()
+                }
+                if state.hasSample(pad) {
+                    PillButton(title: "export", icon: "square.and.arrow.up", accent: accent) {
+                        let n = cfg.name.trimmingCharacters(in: .whitespaces)
+                        exportName = n.isEmpty ? "pad \(state.padLabel(pad))" : n
+                        askExport = true
+                    }
                 }
                 Spacer()
             }

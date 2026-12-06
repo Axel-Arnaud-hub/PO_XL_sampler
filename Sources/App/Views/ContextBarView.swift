@@ -59,7 +59,15 @@ struct ContextBarView: View {
                 }
                 caption(resampleCaption(stage))
             } else {
-                selectedTitle
+                HStack(spacing: 6) {
+                    selectedTitle
+                    Spacer(minLength: 4)
+                    if let pos = state.swapPosition(state.selectedPad) {
+                        Text(pos).font(Theme.mono(10)).foregroundStyle(Theme.dim)
+                        PillButton(title: "◀", accent: accent) { state.swapSample(-1) }
+                        PillButton(title: "▶", accent: accent) { state.swapSample(1) }
+                    }
+                }
             }
         }
     }

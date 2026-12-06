@@ -34,3 +34,23 @@ fait respirer la basse avec le kick.
 - **B3K** : preset B3K, notes en contretemps, alterne tonique et octave (do, do +8).
 - **Reverse bass** : preset reverse bass sur le pas 3 de chaque temps (3, 7, 11, 15).
 - **Reese** : notes longues, une par mesure, sidechain profondeur 60 %.
+
+## v3 : réglages ajoutés
+| Réglage | Ce que ça fait | Astuce |
+|---|---|---|
+| **fm** (onde) | deux opérateurs : porteuse à « fm ratio » x la note, modulée à la note | ratio 2, profondeur 20 % = basse ronde et creuse façon « nanana » ; l'enveloppe de filtre ouvre aussi la FM |
+| **formant** (filtre) | deux passe-bande résonants (coupure et 2,6 x coupure) | voix « o / a » ; keytrack à 0 pour que la voyelle ne bouge pas |
+| **gate** | durée de la note en pas (au lieu de ms) | 1,8 pas = tout le contretemps, la note s'arrête juste avant le kick, à tous les tempos |
+| **decay / sustain / release** | enveloppe de volume tenue (decay sur off = ancienne courbe) | sustain 100 % = niveau plat, comme dans les exemples |
+| **pre drive** | saturation avant le filtre | le filtre arrondit les harmoniques ajoutées, plus doux que le drive |
+
+## Presets calés sur tes exemples
+Mesurés sur le contretemps des trois extraits (fondamentale, poids de chaque harmonique,
+éclat de l'attaque, durée), sans le kick.
+- **hardbounce** (HORA 2:40, 160 BPM, notes G1 à C2) : scie dans un ladder très résonant
+  à 190 Hz, l'enveloppe balaie la résonance (le « bounce »), saturation dure, note tenue
+  sur tout le contretemps. Peu de fondamentale, beaucoup d'harmoniques 2 à 4.
+- **1tbsp** (Dolly Destructiva, 150 BPM, notes C#2 à A#2) : sinus saturé en fuzz,
+  fondamentale qui domine, grain d'harmoniques à -20 dB, niveau plat.
+- **nanana** (Mietze Conte, 180 BPM, notes C#1 à A1) : FM ratio 2, la note la plus grave
+  reste discrète, l'octave au-dessus porte le son, attaque un peu plus brillante.

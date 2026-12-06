@@ -128,6 +128,23 @@ enum SampleIO {
         try file.write(from: buffer)
     }
 
+    /// Écrit en WAV 24 bits (export, lisible partout : FL Studio, PO, etc.).
+    static func writeWav(_ data: AudioData, to url: URL) throws {
+        guard let buffer = data.makeBuffer() else { throw SampleError.empty }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: data.sampleRate,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 24,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings,
+                                   commonFormat: .pcmFormatFloat32, interleaved: false)
+        try file.write(from: buffer)
+    }
+
     /// Crêtes pour dessiner la forme d'onde.
     static func peaks(_ data: AudioData, bins: Int = 600) -> [Float] {
         guard data.frames > 0, bins > 0 else { return [] }

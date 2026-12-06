@@ -88,6 +88,7 @@ struct Voice {
     int grainLen = 1024;
     float spray = 0, spread = 0, grainGain = 1;
     double pitchRatio = 1;
+    float oct = 0;                    // fx octave appliqué à cette voix (demi-tons)
     bool grainReverse = false;
     int64_t life = 0, lifeMax = 0;    // grain : durée de la note
     uint32_t rng = 1;
@@ -583,8 +584,9 @@ struct SamplerCore {
             v.active = false;
             return;
         }
+        v.oct = octaveFx();
         const double ratio = std::pow(
-            2.0, (p.get(SC_P_PITCH) + semitones + globalPitch.load(std::memory_order_relaxed)) / 12.0);
+            2.0, (p.get(SC_P_PITCH) + semitones + v.oct + globalPitch.load(std::memory_order_relaxed)) / 12.0);
         // effet « reverse » (comme le PO-33) : tant qu'il est tenu ou enregistré, chaque son joue à l'envers
         const bool reverse = (p.get(SC_P_REVERSE) > 0.5f) != fxActive(SC_FX_REVERSE);
         v.inc = reverse ? -ratio : ratio;
@@ -857,6 +859,26 @@ struct SamplerCore {
         return *oldest;
     }
 
+    // fx octave + / − (comme le PO-33) : la lecture des sons monte ou descend d'une octave,
+    // par rééchantillonnage (pas de pitch-shift granulaire) ; les voix en cours suivent aussitôt.
+    float octaveFx() const {
+        if (fxActive(SC_FX_OCTAVE_UP)) return 12.0f;
+        if (fxActive(SC_FX_OCTAVE_DOWN)) return -12.0f;
+        return 0.0f;
+    }
+
+    void applyOctaveFx() {
+        const float want = octaveFx();
+        for (auto &v : voices) {
+            if (!v.active || v.oct == want) continue;
+            const double f = std::pow(2.0, (want - v.oct) / 12.0);
+            if (v.synth) v.bass.octMul = std::pow(2.0f, want / 12.0f);
+            else if (v.mode == 0) v.inc *= f;
+            else v.pitchRatio *= f;
+            v.oct = want;
+        }
+    }
+
     void startBassVoice(int pad, float velocity, float semitones) {
         const PadParams &p = params[pad];
         const float semisNow = semitones + p.get(SC_P_PITCH) + globalPitch.load(std::memory_order_relaxed);
@@ -879,6 +901,8 @@ struct SamplerCore {
         for (int i = 0; i < SC_B_COUNT; ++i) bp[i] = bassParams[pad][i].load(std::memory_order_relaxed);
         const float stepSec = 60.0f / std::max(20.0f, bpm.load(std::memory_order_relaxed)) / 4.0f;
         v.bass.start(bp, sr, semisNow, velocity, stepSec, ++bassSeed);
+        v.oct = octaveFx();
+        v.bass.octMul = std::pow(2.0f, v.oct / 12.0f);
         const float gain = p.get(SC_P_GAIN);
         const float pan = clampf(p.get(SC_P_PAN), -1.0f, 1.0f);
         const float angle = (pan + 1.0f) * 0.25f * dsp::kPi;
@@ -1005,6 +1029,7 @@ struct SamplerCore {
                             encAmt(fxAmt[f].load(std::memory_order_relaxed)), std::memory_order_relaxed);
             }
             autoMask = slot.load(std::memory_order_relaxed);
+            applyOctaveFx();
             for (int f = 0; f < SC_NUM_FX; ++f)
                 if ((autoMask >> f) & 1)
                     autoAmt[f] = decAmt(fxAutoAmt[(pat * SC_MAX_STEPS + s) * SC_NUM_FX + f].load(std::memory_order_relaxed), f);
@@ -1200,8 +1225,6 @@ struct SamplerCore {
                 shiftB.setSemitones(-0.08f);
                 shiftC.setSemitones(-12.0f);
                 break;
-            case SC_FX_OCTAVE_UP: shiftC.setSemitones(12.0f); break;
-            case SC_FX_OCTAVE_DOWN: shiftC.setSemitones(-12.0f); break;
             default: break;
         }
     }
@@ -1427,7 +1450,8 @@ struct SamplerCore {
                 wantBuf = f;
                 break;
             }
-        const int pitchList[] = {SC_FX_UNISON, SC_FX_UNISON_LOW, SC_FX_OCTAVE_UP, SC_FX_OCTAVE_DOWN};
+        const int pitchList[] = {SC_FX_UNISON, SC_FX_UNISON_LOW};
+        applyOctaveFx();
         for (int f : pitchList)
             if (fxActive(f)) {
                 wantPitch = f;
@@ -2474,9 +2498,8 @@ void copyAtomics(A &dst, const A &src) {
 }  // namespace
 }
 
-int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, float *outR, int maxFrames) {
-    if (!core || !outL || !outR || maxFrames <= 0 || pad < 0 || pad >= SC_NUM_PADS) return 0;
-    if (pattern < 0 || pattern >= SC_NUM_PATTERNS) pattern = core->currentPattern.load();
+// Copie du moteur pour un rendu hors temps réel (thread UI) : réglages, séquences, bus, tempo.
+static SamplerCore *cloneForBounce(SamplerCore *core) {
     // la copie partage les samples (thread UI : aucun sample n'est libéré pendant le rendu)
     auto *c = new SamplerCore(core->sr);
     c->ownsSamples = false;
@@ -2510,6 +2533,13 @@ int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, 
     c->globalPitch.store(core->globalPitch.load());
     c->bpm.store(core->bpm.load());
     c->swing.store(core->swing.load());
+    return c;
+}
+
+int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, float *outR, int maxFrames) {
+    if (!core || !outL || !outR || maxFrames <= 0 || pad < 0 || pad >= SC_NUM_PADS) return 0;
+    if (pattern < 0 || pattern >= SC_NUM_PATTERNS) pattern = core->currentPattern.load();
+    auto *c = cloneForBounce(core);
     c->currentPattern.store(pattern);
 
     const float sr = c->sr;
@@ -2550,12 +2580,12 @@ int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, 
         // passage, qui contient les queues de la fin du premier → la boucle s'enchaîne sans trou
         if (source == 1) {
             for (int p = 0; p < SC_NUM_PADS; ++p) c->solo[p].store(p == pad ? 1 : 0);
-            c->mute[pad].store(0);  // la piste seule, sans les fx punch-in (ils agissent sur tout le mix)
-        } else {
-            copyAtomics(c->fxAuto, core->fxAuto);  // tout le pattern : avec les fx punch-in enregistrés
-            copyAtomics(c->fxAutoAmt, core->fxAutoAmt);
-            for (int f = 0; f < SC_NUM_FX; ++f) c->fxAmt[f].store(core->fxAmt[f].load());
+            c->mute[pad].store(0);  // la piste seule
         }
+        // piste comme pattern : avec les fx punch-in enregistrés (et leur intensité)
+        copyAtomics(c->fxAuto, core->fxAuto);
+        copyAtomics(c->fxAutoAmt, core->fxAutoAmt);
+        for (int f = 0; f < SC_NUM_FX; ++f) c->fxAmt[f].store(core->fxAmt[f].load());
         int steps = c->patternLength[pattern].load();
         if (source == 1) {
             const int tl = c->trackLength[pattern * SC_NUM_PADS + pad].load();
@@ -2588,6 +2618,74 @@ int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, 
     return written;
 }
 
+
+// --- Stems : une boucle par pad, même longueur pour tous ---------------------------------------
+static int stemSteps(SamplerCore *core, int pattern, int useChain) {
+    const int cl = useChain ? core->chainLen.load() : 0;
+    if (cl <= 0) return core->patternLength[pattern].load();
+    int steps = 0;
+    for (int i = 0; i < cl; ++i) steps += core->patternLength[core->chain[i].load()].load();
+    return steps;
+}
+
+int sc_stem_frames(SamplerCore *core, int pattern, int useChain) {
+    if (!core) return 0;
+    if (pattern < 0 || pattern >= SC_NUM_PATTERNS) pattern = core->currentPattern.load();
+    const double stepSec = 60.0 / std::max(20.0f, core->bpm.load()) / 4.0;
+    return static_cast<int>(std::lround(stemSteps(core, pattern, useChain) * stepSec * core->sr));
+}
+
+int sc_pad_has_steps(SamplerCore *core, int pad, int pattern, int useChain) {
+    if (!core || pad < 0 || pad >= SC_NUM_PADS) return 0;
+    if (pattern < 0 || pattern >= SC_NUM_PATTERNS) pattern = core->currentPattern.load();
+    const int cl = useChain ? core->chainLen.load() : 0;
+    const int n = cl > 0 ? cl : 1;
+    for (int i = 0; i < n; ++i) {
+        const int pat = cl > 0 ? core->chain[i].load() : pattern;
+        for (int st = 0; st < SC_MAX_STEPS; ++st)
+            if (core->stepVel[SamplerCore::stepIndex(pat, pad, st)].load() > 0) return 1;
+    }
+    return 0;
+}
+
+int sc_bounce_stem(SamplerCore *core, int pad, int pattern, int useChain, float *outL, float *outR, int maxFrames) {
+    if (!core || !outL || !outR || maxFrames <= 0 || pad < 0 || pad >= SC_NUM_PADS) return 0;
+    if (pattern < 0 || pattern >= SC_NUM_PATTERNS) pattern = core->currentPattern.load();
+    const int loopFrames = sc_stem_frames(core, pattern, useChain);
+    if (loopFrames <= 0) return 0;
+    auto *c = cloneForBounce(core);
+    c->currentPattern.store(pattern);
+    if (!useChain) c->chainLen.store(0);
+    else {
+        copyAtomics(c->chain, core->chain);
+        c->chainLen.store(core->chainLen.load());
+    }
+    for (int p = 0; p < SC_NUM_PADS; ++p) c->solo[p].store(p == pad ? 1 : 0);
+    c->mute[pad].store(0);
+    copyAtomics(c->fxAuto, core->fxAuto);
+    copyAtomics(c->fxAutoAmt, core->fxAutoAmt);
+    for (int f = 0; f < SC_NUM_FX; ++f) c->fxAmt[f].store(core->fxAmt[f].load());
+    // joué deux fois, on garde le second passage : les queues de la fin retombent au début
+    const int block = 256;
+    std::vector<float> l(block), r(block);
+    c->playing.store(1);
+    int pos = 0, written = 0;
+    while (pos < 2 * loopFrames) {
+        const int n = std::min(block, 2 * loopFrames - pos);
+        c->render(l.data(), r.data(), n);
+        for (int i = 0; i < n; ++i) {
+            const int k = pos + i - loopFrames;
+            if (k >= 0 && k < maxFrames) {
+                outL[k] = l[i];
+                outR[k] = r[i];
+                written = std::max(written, k + 1);
+            }
+        }
+        pos += n;
+    }
+    delete c;
+    return written;
+}
 
 // --- Bus d'effets ----------------------------------------------------------------
 void sc_set_bus_type(SamplerCore *core, int bus, int type) {
