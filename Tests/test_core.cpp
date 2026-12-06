@@ -590,5 +590,18 @@ snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4
       double cr=corr(true), cf=corr(false);
       snprintf(m,128,"kick à l'envers : ressemblance au kick retourné %.2f, à l'endroit %.2f",cr,cf); CHECK(cr>0.95,m); sc_destroy(b); }
   }
+  // stretch qui suit le tempo : posé à 150 BPM, le projet passe à 180 → lu 1,2 fois plus vite
+  { char m[128];
+    for(int pass=0;pass<2;pass++){
+      auto*b=sc_create(48000); int ns=96000; std::vector<float> sn(ns,0); for(int i=48000;i<48400;i++) sn[i]=0.9f*sinf((i-48000)*0.3f);
+      sc_load_sample(b,0,sn.data(),sn.data(),ns); sc_set_pad_sample(b,0,0); sc_set_pad_param(b,0,SC_P_MODE,1);
+      sc_set_pad_param(b,0,SC_P_STRETCH_BPM,150); sc_set_tempo(b,pass? 150:180); sc_set_playing(b,0);
+      sc_trigger(b,0,1,0,-1); std::vector<float> L(ns),R(ns);
+      for(int p=0;p<ns;p+=256){ if(pass==1 && p==24064) sc_set_tempo(b,180); sc_render(b,&L[p],&R[p],std::min(256,ns-p)); }
+      int at=0; float mx=0; for(int i=0;i<ns;i++) if(fabsf(L[i])>mx){ mx=fabsf(L[i]); at=i; }
+      // pass 0 : 180 dès le départ → 48000/1,2 = 40000 ; pass 1 : 150 puis 180 à 0,5 s → 24000 + 24000/1,2 = 44000
+      const int want = pass? 44000 : 40000;
+      snprintf(m,128,"stretch suit le tempo (%s) : coup à %d, attendu ~%d", pass? "changé en cours":"180 dès le départ", at, want);
+      CHECK(abs(at-want)<3000 && mx>0.1f,m); sc_destroy(b); } }
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

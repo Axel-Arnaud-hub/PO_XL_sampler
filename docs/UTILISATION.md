@@ -151,6 +151,11 @@ B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
 - **resample** : comme le PO-33, hauteur et vitesse liées.
 - **stretch** : la vitesse change sans toucher la hauteur. « calé » ajuste la
   durée de la zone sur 4 à 64 pas au tempo (comme le stretch de FL Studio).
+  Sans calage, le stretch **suit le tempo** : quand tu passes un pad en stretch,
+  le tempo du projet est retenu (« follow 150.0 bpm »). Si tu montes ensuite le
+  projet à 180 BPM, la boucle joue à 180, même pendant qu'elle sonne. Touche
+  « follow » pour l'arrêter, puis encore une fois pour le reposer au tempo actuel
+  (utile si la boucle n'était pas au tempo du projet au départ).
 - **grain** : taille, densité, position (dispersion), scan (x0 = figé), spread.
 - **boucle** (resample et stretch, pads mélodiques) : les crochets `[ ]` sur la
   forme d'onde règlent début et fin. « tenue » : doigt (tant que le pad est
@@ -243,6 +248,8 @@ puis touche une case et choisis l'effet (« · » = déjà sur la grille, « emp
 vide la case). Re-touche « edit » pour jouer. La grille est gardée avec le
 projet ; les effets déjà enregistrés sur les pas restent, même s'ils ne sont
 plus sur la grille.
+Sur l'accueil, « fx grid » règle la grille de départ de tous les **nouveaux**
+projets (« reset » = grille d'origine). Les projets existants gardent la leur.
 
 **Intensité au doigt** (filtre lp, filtre hp, disto, reverb, bitcrush, tape stop, ring mod, pump, pitch dive) : tiens le
 pad et glisse vers le haut ou le bas. Une jauge remplit le pad et affiche la

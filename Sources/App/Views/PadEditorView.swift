@@ -296,6 +296,8 @@ struct PadEditorView: View {
             HStack(spacing: 6) {
                 ForEach(PlayMode.allCases) { m in
                     PillButton(title: m.title, on: cfg.playMode == m, accent: accent) {
+                        // stretch posé au tempo actuel : la boucle suivra ensuite le tempo du projet
+                        if m == .stretch && cfg.playMode != .stretch { state.project.pads[pad].stretchBpm = state.project.tempo }
                         state.project.pads[pad].playMode = m
                         state.applyParams(pad)
                     }
@@ -308,6 +310,15 @@ struct PadEditorView: View {
             case .stretch:
                 if cfg.sync == 0 {
                     ParamSlider(title: "speed", value: bind(\.speed), range: 0.1...4) { v in String(format: "x%.2f", v) }
+                    HStack(spacing: 6) {
+                        Text("follow").font(Theme.mono(11)).foregroundStyle(Theme.dim)
+                        PillButton(title: cfg.stretchBpm > 0 ? String(format: "%.1f bpm", cfg.stretchBpm) : "off",
+                                   on: cfg.stretchBpm > 0, accent: accent) {
+                            state.project.pads[pad].stretchBpm = cfg.stretchBpm > 0 ? 0 : state.project.tempo
+                            state.applyParams(pad)
+                        }
+                        Spacer()
+                    }
                 }
                 pills("sync", [("off", 0), ("4", 4), ("8", 8), ("16", 16), ("32", 32), ("64", 64)], \.sync)
             case .grain:

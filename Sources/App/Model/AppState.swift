@@ -92,6 +92,17 @@ final class AppState: ObservableObject {
     var fxDragCells: Set<Int> {
         Set((0..<Layout.padsPerBank).filter { fxIndex($0).map { AppState.fxWithAmount.contains($0) } ?? false })
     }
+    /// Grille fx des nouveaux projets (réglée depuis l'accueil), gardée dans les réglages de l'appli.
+    static var defaultFxSlots: [Int] {
+        get {
+            if let a = UserDefaults.standard.array(forKey: "defaultFxSlots") as? [Int], a.count == 16 {
+                return a.map { $0 >= -1 && $0 < fxCount ? $0 : -1 }
+            }
+            return Array(0..<16)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "defaultFxSlots") }
+    }
+
     func setFxSlot(_ cell: Int, fx: Int) {
         guard cell >= 0 && cell < project.fxSlots.count else { return }
         releaseAllFx()
@@ -389,6 +400,7 @@ final class AppState: ObservableObject {
             (.grainScan, c.grainScan), (.grainSpread, c.grainSpread),
             (.loop, c.loop ? 1 : 0), (.loopStart, c.loopStart), (.loopEnd, c.loopEnd), (.holdSteps, c.holdSteps),
             (.reverbBus, Float(c.reverbBus)), (.delayBus, Float(c.delayBus)), (.nudge, c.nudge),
+            (.stretchBpm, c.stretchBpm),
         ]
         for (param, value) in values { sc_set_pad_param(core, Int32(pad), param.rawValue, value) }
         markDirty()
@@ -1731,6 +1743,7 @@ final class AppState: ObservableObject {
         resetEngine()
         projectID = UUID().uuidString
         project.name = Self.cleanName(name)
+        project.fxSlots = AppState.defaultFxSlots
         save()
         UserDefaults.standard.set(projectID, forKey: "lastProject")
         showHome = false

@@ -16,7 +16,7 @@ enum PadParam: Int32 {
     case mode, speed, sync, grainSize, grainDensity, grainSpray, grainScan, grainSpread
     case loop, loopStart, loopEnd, holdSteps
     case reverbBus, delayBus
-    case nudge
+    case nudge, stretchBpm
 }
 
 /// Type d'un bus d'effets (SC_BUS_*).
@@ -233,6 +233,7 @@ struct PadConfig: Codable, Equatable {
     var reverbBus = 0           // bus qui reçoit l'envoi reverb
     var delayBus = 1            // bus qui reçoit l'envoi delay
     var nudge: Float = 0        // décalage des pas, fraction de pas -0.5..0.5
+    var stretchBpm: Float = 0   // tempo du projet quand le stretch a été posé (0 = ne suit pas)
     var sliceEnds: [Float] = [] // fin retouchée de chaque slice (0 = jusqu'à la suivante)
     var chopBpm: Float = 0      // tempo trouvé par la découpe calée sur les temps
     // effets d'insert
@@ -306,6 +307,7 @@ struct PadConfig: Codable, Equatable {
         reverbBus = try c.decodeIfPresent(Int.self, forKey: .reverbBus) ?? d.reverbBus
         delayBus = try c.decodeIfPresent(Int.self, forKey: .delayBus) ?? d.delayBus
         nudge = try c.decodeIfPresent(Float.self, forKey: .nudge) ?? 0
+        stretchBpm = try c.decodeIfPresent(Float.self, forKey: .stretchBpm) ?? 0
         chopBpm = try c.decodeIfPresent(Float.self, forKey: .chopBpm) ?? 0
         delay = try c.decodeIfPresent(Float.self, forKey: .delay) ?? d.delay
         driveType = try c.decodeIfPresent(Int.self, forKey: .driveType) ?? d.driveType

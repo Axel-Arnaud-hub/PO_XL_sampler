@@ -9,6 +9,7 @@ struct HomeView: View {
     @State private var renaming: AppState.ProjectEntry?
     @State private var renameText = ""
     @State private var deleting: AppState.ProjectEntry?
+    @State private var editGrid = false
 
     private var accent: Color { state.accent.color }
 
@@ -61,6 +62,16 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
 
+            Button { editGrid = true } label: {
+                Text("fx grid")
+                    .font(Theme.mono(13, .bold))
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .foregroundStyle(Theme.text)
+                    .termBox(Theme.lineStrong)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
             Text("projects · \(projects.count)").font(Theme.mono(11)).foregroundStyle(Theme.dim)
 
             ScrollView {
@@ -75,6 +86,7 @@ struct HomeView: View {
         .padding(14)
         .background(Theme.background.ignoresSafeArea())
         .onAppear { projects = state.listProjects() }
+        .sheet(isPresented: $editGrid) { DefaultFxGridView(accent: accent) }
         .alert("new project", isPresented: $askNew) {
             TextField("name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -125,5 +137,61 @@ struct HomeView: View {
                 Button("Delete", role: .destructive) { deleting = p }
             }
         }
+    }
+}
+
+/// Grille fx par défaut des nouveaux projets.
+struct DefaultFxGridView: View {
+    let accent: Color
+    @Environment(\.dismiss) private var dismiss
+    @State private var slots = AppState.defaultFxSlots
+    @State private var picking: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("default fx grid").font(Theme.mono(14, .heavy)).foregroundStyle(Theme.text)
+                Spacer()
+                PillButton(title: "reset", accent: accent) { save(Array(0..<16)) }
+                PillButton(title: "done", accent: accent) { dismiss() }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(0..<16, id: \.self) { i in
+                    let fx = slots[i]
+                    Button { picking = i } label: {
+                        Text(fx >= 0 && fx < fxCount ? fxNames[fx] : "+")
+                            .font(Theme.mono(11, .semibold))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(fx >= 0 ? Theme.text : Theme.dim)
+                            .frame(maxWidth: .infinity, minHeight: 64)
+                            .termBox(Theme.lineStrong)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Spacer()
+        }
+        .padding(14)
+        .background(Theme.background.ignoresSafeArea())
+        .confirmationDialog("fx", isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } })) {
+            if let cell = picking {
+                ForEach(0..<fxCount, id: \.self) { fx in
+                    Button((slots.contains(fx) ? "· " : "") + fxNames[fx]) { setSlot(cell, fx) }
+                }
+                Button("empty", role: .destructive) { setSlot(cell, -1) }
+            }
+        }
+    }
+
+    private func setSlot(_ cell: Int, _ fx: Int) {
+        var s = slots
+        s[cell] = fx
+        save(s)
+    }
+
+    private func save(_ s: [Int]) {
+        slots = s
+        AppState.defaultFxSlots = s
     }
 }

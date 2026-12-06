@@ -49,7 +49,8 @@ struct PadParams {
                                             80.0f, 4.0f, 0.05f, 0.5f, 0.2f,  // grain : taille, densité, dispersion, scan, spread
                                             0.0f, 0.0f, 1.0f, 0.0f,     // boucle : on, début, fin, durée (tenu)
                                             0.0f, 1.0f,                 // bus reverb, bus delay
-                                            0.0f};                      // nudge
+                                            0.0f,                       // nudge
+                                            0.0f};                      // tempo de référence du stretch
         for (int i = 0; i < SC_P_COUNT; ++i) v[i].store(defaults[i], std::memory_order_relaxed);
     }
     float get(int p) const { return v[p].load(std::memory_order_relaxed); }
@@ -91,6 +92,9 @@ struct Voice {
     double pitchRatio = 1;
     float oct = 0;                    // fx octave appliqué à cette voix (demi-tons)
     bool grainReverse = false;
+    // stretch : vitesse recalculée à chaque bloc pour suivre le tempo du projet
+    double stretchBase = 1, stretchRef = 0;
+    float stretchSync = 0;
     int64_t life = 0, lifeMax = 0;    // grain : durée de la note
     uint32_t rng = 1;
     int lastGrain = -1;
@@ -701,6 +705,16 @@ struct SamplerCore {
         return static_cast<float>(s >> 8) * (1.0f / 16777216.0f);
     }
 
+    // Vitesse de lecture du stretch au tempo actuel : calé sur N pas (sync), ou vitesse × tempo / tempo
+    // de référence (la boucle posée à 150 BPM suit le projet passé à 180 BPM).
+    double stretchSpeed(const Voice &v) const {
+        const double b = std::max(20.0f, bpm.load(std::memory_order_relaxed));
+        double speed = v.stretchBase;
+        if (v.stretchSync > 0.0f) speed = (v.regionEnd - v.regionStart) / (v.stretchSync * sr * 60.0 / b / 4.0);
+        else if (v.stretchRef >= 20.0) speed *= b / v.stretchRef;
+        return std::min(8.0, std::max(0.05, speed));
+    }
+
     void setupGrains(Voice &v, const PadParams &p, int mode, double ratio, bool reverse) {
         v.mode = mode;
         v.pitchRatio = ratio;
@@ -711,9 +725,10 @@ struct SamplerCore {
         const float sync = clampf(p.get(SC_P_SYNC), 0.0f, 256.0f);
         if (mode == 1) {
             // stretch : grains de 70 ms, 4 à la fois, aucune dispersion → la hauteur reste, la durée change
-            double speed = clampf(p.get(SC_P_SPEED), 0.1f, 4.0f);
-            if (sync > 0.0f) speed = regionLen / (sync * samplesPerStep);
-            speed = std::min(8.0, std::max(0.05, speed));
+            v.stretchBase = clampf(p.get(SC_P_SPEED), 0.1f, 4.0f);
+            v.stretchRef = clampf(p.get(SC_P_STRETCH_BPM), 0.0f, 400.0f);
+            v.stretchSync = sync;
+            const double speed = stretchSpeed(v);
             v.grainLen = std::max(64, static_cast<int>(0.07 * sr));
             v.grainHop = v.grainLen / 4.0;
             v.grainGain = 0.5f;
@@ -1465,6 +1480,13 @@ struct SamplerCore {
                 const SampleBuffer *cur = v.bassRev ? bassRevBuf[v.pad].load(std::memory_order_acquire)
                                                     : samples[v.sampleId].load(std::memory_order_acquire);
                 if (cur != v.buf) v.active = false;
+            }
+
+        // stretch : la vitesse suit le tempo, même pendant une note longue
+        for (auto &v : voices)
+            if (v.active && !v.synth && v.mode == 1) {
+                const double sp = stretchSpeed(v);
+                v.scanInc = v.scanInc < 0 ? -sp : sp;
             }
 
         bool anySolo = false;

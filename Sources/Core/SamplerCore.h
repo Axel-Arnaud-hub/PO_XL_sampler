@@ -65,6 +65,7 @@ enum {
     SC_P_REVERB_BUS,   // bus qui reçoit l'envoi reverb (0..SC_NUM_BUSES-1)
     SC_P_DELAY_BUS,    // bus qui reçoit l'envoi delay
     SC_P_NUDGE,        // décalage des pas du séquenceur, en fraction de pas -0.5..0.5 (− = en avance)
+    SC_P_STRETCH_BPM,  // stretch sans sync : tempo du projet quand le stretch a été posé (0 = ne suit pas)
     SC_P_COUNT
 };
 
