@@ -90,6 +90,21 @@ struct ContextBarView: View {
             } else {
                 caption("\(noteNames[state.project.scaleRoot]) \(state.project.scaleType.title)")
             }
+            HStack(spacing: 6) {
+                Text("arp").font(Theme.mono(11)).foregroundStyle(Theme.dim)
+                ForEach([(0, "off"), (1, "up"), (2, "down"), (3, "up-dn")], id: \.0) { m in
+                    PillButton(title: m.1, on: state.project.arpMode == m.0, accent: accent) { state.setArp(mode: m.0) }
+                }
+                Spacer()
+            }
+            if state.project.arpMode > 0 {
+                HStack(spacing: 6) {
+                    ForEach([(Float(2), "1/8"), (Float(1), "1/16"), (Float(0.5), "1/32")], id: \.1) { r in
+                        PillButton(title: r.1, on: state.project.arpRate == r.0, accent: accent) { state.setArp(rate: r.0) }
+                    }
+                    Spacer()
+                }
+            }
         }
     }
 

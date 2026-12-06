@@ -166,6 +166,11 @@ void sc_set_pad_param(SamplerCore *core, int pad, int param, float value);
 // Doigt levé : arrête les notes tenues (boucle en mode « tenu ») de ce pad, même note ou slice.
 void sc_release(SamplerCore *core, int pad, float semitones, int slice);
 void sc_trigger(SamplerCore *core, int pad, float velocity, float semitones, int slice);
+// Arpégiateur du mode jouer : mode 0 off, 1 montant, 2 descendant, 3 montant puis descendant ;
+// rateSteps = durée d'une note en pas (0.5 = 1/32, 1 = 1/16, 2 = 1/8). Calé sur les pas en lecture.
+void sc_arp_set(SamplerCore *core, int mode, float rateSteps);
+// Touche tenue (key = case 0..15) : la note ou le chop entre dans l'arpège, ou en sort (on = 0).
+void sc_arp_key(SamplerCore *core, int key, int on, int pad, float velocity, float semitones, int slice);
 // kind : 0 mélodique (les pas mémorisent une transposition), 1 batterie (un numéro de slice).
 void sc_set_pad_kind(SamplerCore *core, int pad, int kind);
 // Polyphonie d'un pad : 1 (mono, chaque coup coupe le précédent), 2, 4 ou 8 voix.

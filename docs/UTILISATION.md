@@ -147,6 +147,8 @@ B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
 
 ## Lecture : resample, stretch, grain, boucle
 
+Les réglages (volume, pan, filtre, hauteur, vitesse du stretch) s'appliquent tout de suite, même à un son long qui joue déjà.
+
 Éditeur du pad, onglet « son » :
 - **resample** : comme le PO-33, hauteur et vitesse liées.
 - **stretch** : la vitesse change sans toucher la hauteur. « calé » ajuste la
@@ -211,6 +213,14 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
 Tempo au dixième, swing, **transposition de tout le projet** (de −12 à +12
 demi-tons), gamme du mode jouer, couleur d'accent, vélocité selon la position
 du doigt, réglages du sampling.
+
+## Arpégiateur (mode jouer)
+
+Dans la barre du mode **jouer** : « arp » off / up / down / up-dn. Tiens
+plusieurs pads : les notes (ou les chops d'un pad batterie) sont jouées une par
+une, de la plus grave à la plus aiguë (up), l'inverse (down), ou en aller-retour
+(up-dn). La vitesse : 1/8, 1/16 ou 1/32, calée sur les pas pendant la lecture.
+Avec ● armé, les notes de l'arpège s'enregistrent dans la piste.
 
 ## Séquencer
 

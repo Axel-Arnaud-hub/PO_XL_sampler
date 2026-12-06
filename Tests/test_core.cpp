@@ -1,3 +1,4 @@
+#include <string>
 #include <algorithm>
 #include "Buses.hpp"
 #include "SamplerCore.h"
@@ -620,5 +621,27 @@ snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4
     float early=0, late=0; for(int i=12000;i<20000;i++) early=std::max(early,fabsf(L[i])); for(int i=34000;i<46000;i++) late=std::max(late,fabsf(L[i]));
     char m[128]; snprintf(m,128,"pas à 0 %% : coupe le pad mono (%.2f avant, %.3f après)",early,late);
     CHECK(early>0.3f && late<0.01f,m); sc_destroy(b); }
+  // arpégiateur : montant, descendant, montant puis descendant
+  { char m[160];
+    for(int mode=1;mode<=3;mode++){
+      auto*b=sc_create(48000); int ns=48000; std::vector<float> sn(ns); for(int i=0;i<ns;i++) sn[i]=0.5f*sinf(2*M_PI*220*i/48000.0);
+      sc_load_sample(b,0,sn.data(),sn.data(),ns); sc_set_pad_sample(b,0,0); sc_set_tempo(b,120); sc_set_playing(b,0);
+      sc_arp_set(b,mode,1); sc_arp_key(b,0,1,0,1,7,-1); sc_arp_key(b,1,1,0,1,0,-1); sc_arp_key(b,2,1,0,1,4,-1);
+      int total=6000*6; std::vector<float> L(total),R(total); for(int p=0;p<total;p+=256) sc_render(b,&L[p],&R[p],std::min(256,total-p));
+      std::string seq; for(int k=0;k<6;k++){ int a=k*6000+800, z=k*6000+5000; int c=0; for(int i=a+1;i<z;i++) if((L[i-1]<0)!=(L[i]<0)) c++;
+        double f=c*48000.0/(2.0*(z-a)); double st=12*log2(f/220); seq += std::to_string((int)lround(st)) + " "; }
+      const char* want = mode==1? "0 4 7 0 4 7 " : mode==2? "7 4 0 7 4 0 " : "0 4 7 4 0 4 ";
+      snprintf(m,160,"arpège mode %d : %s(attendu %s)",mode,seq.c_str(),want); CHECK(seq==want,m);
+      sc_arp_set(b,0,1); sc_destroy(b); } }
+  // réglages appliqués en direct à une note longue : volume, hauteur, filtre
+  { auto*b=sc_create(48000); int ns=96000; std::vector<float> sn(ns); for(int i=0;i<ns;i++) sn[i]=0.5f*sinf(2*M_PI*220*i/48000.0);
+    sc_load_sample(b,0,sn.data(),sn.data(),ns); sc_set_pad_sample(b,0,0); sc_set_playing(b,0); sc_trigger(b,0,1,0,-1);
+    std::vector<float> L(48000),R(48000);
+    auto rnd=[&](int a,int z){ for(int p=a;p<z;p+=256) sc_render(b,&L[p],&R[p],std::min(256,z-p)); };
+    rnd(0,9984); sc_set_pad_param(b,0,SC_P_GAIN,0.25f); rnd(9984,19968); sc_set_pad_param(b,0,SC_P_GAIN,1); sc_set_pad_param(b,0,SC_P_PITCH,12); rnd(19968,29952);
+    float a=0,c=0; for(int i=4000;i<9000;i++) a=std::max(a,fabsf(L[i])); for(int i=12000;i<19000;i++) c=std::max(c,fabsf(L[i]));
+    int z=0; for(int i=22001;i<29000;i++) if((L[i-1]<0)!=(L[i]<0)) z++; double f=z*48000.0/(2.0*7000);
+    char m[128]; snprintf(m,128,"en direct : volume %.2f → %.2f, hauteur → %.0f Hz",a,c,f);
+    CHECK(c<0.4f*a && f>400 && f<480,m); sc_destroy(b); }
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

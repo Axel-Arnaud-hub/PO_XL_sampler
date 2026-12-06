@@ -82,6 +82,9 @@ struct Voice {
     uint32_t age = 0;
     bool synth = false;  // voix du synthé de basse
     bool bassRev = false; // note de basse jouée à l'envers (fx reverse), lue dans un rendu de la note
+    // réglages du pad suivis en direct pendant la note
+    float velGain = 1;                // part de la vélocité dans le gain
+    float lastFilter = -9, lastReso = -9;
     dsp::BassVoiceDSP bass;
     // modes stretch (1) et grain (2)
     int mode = 0;
@@ -304,6 +307,86 @@ struct SamplerCore {
     int step = 0;
     double stepPhase = 0;
     int lastSub = 0;
+
+    // --- arpégiateur du mode jouer : touches tenues (écrites par l'interface), lues par le thread audio
+    struct ArpKey {
+        std::atomic<int> on{0};
+        std::atomic<float> semis{0}, vel{1};
+        std::atomic<int> slice{-1};
+    };
+    std::array<ArpKey, 16> arpKeys;
+    std::atomic<int> arpMode{0};     // 0 off, 1 montant, 2 descendant, 3 montant puis descendant
+    std::atomic<float> arpRate{1};   // durée d'une note en pas (0,5 = 1/32, 1 = 1/16, 2 = 1/8)
+    std::atomic<int> arpPad{-1};
+    double arpClock = 0;
+    int64_t arpTick = 0;
+    int arpIdx = 0, arpDir = 1;
+    bool arpIdle = true, arpSounding = false;
+    int arpVPad = -1, arpVSlice = -1;
+    float arpVSemis = 0;
+
+    void arpRelease() {
+        if (arpSounding) releaseNotes(arpVPad, arpVSemis, arpVSlice);
+        arpSounding = false;
+    }
+
+    // Avance l'arpège d'un sample ; joue la note suivante à chaque division (calée sur les pas en lecture).
+    void arpSample(bool isPlaying, double sps, bool rec) {
+        const int mode = arpMode.load(std::memory_order_relaxed);
+        const int pad = arpPad.load(std::memory_order_relaxed);
+        int keys[16], nk = 0;
+        if (mode > 0 && pad >= 0 && pad < SC_NUM_PADS)
+            for (int i = 0; i < 16; ++i)
+                if (arpKeys[i].on.load(std::memory_order_relaxed)) keys[nk++] = i;
+        if (nk == 0) {
+            arpRelease();
+            arpIdle = true;
+            return;
+        }
+        const double rate = clampf(arpRate.load(std::memory_order_relaxed), 0.25f, 4.0f);
+        if (isPlaying) arpClock = std::max(0, absStep) + stepPhase;
+        else arpClock += 1.0 / sps;
+        const int64_t tick = static_cast<int64_t>(std::floor(arpClock / rate));
+        if (!arpIdle && tick == arpTick) return;
+        const bool first = arpIdle;
+        arpIdle = false;
+        arpTick = tick;
+        // touches rangées de la plus grave à la plus aiguë (chop : numéro de slice)
+        const bool drum = padKind[pad].load(std::memory_order_relaxed) == 1;
+        auto val = [&](int k) {
+            return drum ? static_cast<float>(arpKeys[k].slice.load(std::memory_order_relaxed))
+                        : arpKeys[k].semis.load(std::memory_order_relaxed);
+        };
+        for (int i = 1; i < nk; ++i)
+            for (int j = i; j > 0 && val(keys[j]) < val(keys[j - 1]); --j) std::swap(keys[j], keys[j - 1]);
+        if (first) {
+            arpIdx = mode == 2 ? nk - 1 : 0;
+            arpDir = mode == 2 ? -1 : 1;
+        } else if (mode == 1) {
+            arpIdx = (arpIdx + 1) % nk;
+        } else if (mode == 2) {
+            arpIdx = (std::min(arpIdx, nk) - 1 + nk) % nk;
+        } else if (nk == 1) {
+            arpIdx = 0;
+        } else {
+            int next = arpIdx + arpDir;
+            if (next >= nk) { arpDir = -1; next = nk - 2; }
+            if (next < 0) { arpDir = 1; next = 1; }
+            arpIdx = next;
+        }
+        arpIdx = std::max(0, std::min(nk - 1, arpIdx));
+        const ArpKey &k = arpKeys[keys[arpIdx]];
+        arpRelease();
+        const float semis = drum ? 0.0f : k.semis.load(std::memory_order_relaxed);
+        const int slice = drum ? k.slice.load(std::memory_order_relaxed) : -1;
+        const float vel = k.vel.load(std::memory_order_relaxed);
+        startVoice(pad, vel, semis, slice);
+        if (rec) recordLive(pad, vel, semis, slice);
+        arpSounding = true;
+        arpVPad = pad;
+        arpVSemis = semis;
+        arpVSlice = slice;
+    }
     bool stepFired = false;
     std::array<int, SC_NUM_PADS> skipStep{};
     float clickPhase = 0, clickEnv = 0, clickFreq = 1000;
@@ -621,7 +704,8 @@ struct SamplerCore {
         if (mode == 1 || mode == 2) setupGrains(v, p, mode, ratio, reverse);
         setupLoop(v, p, mode, slice, fromSeq, *buf);
 
-        const float gain = p.get(SC_P_GAIN) * clampf(velocity, 0.0f, 1.0f);
+        v.velGain = clampf(velocity, 0.0f, 1.0f);
+        const float gain = p.get(SC_P_GAIN) * v.velGain;
         const float pan = clampf(p.get(SC_P_PAN), -1.0f, 1.0f);
         const float angle = (pan + 1.0f) * 0.25f * dsp::kPi;  // panoramique à puissance constante
         v.gainL = gain * std::cos(angle) * 1.41421356f;
@@ -637,6 +721,8 @@ struct SamplerCore {
     // Filtre LP/HP du pad (section FILTER), commun aux samples et au synthé basse.
     void setVoiceFilter(Voice &v, const PadParams &p) {
         const float f = clampf(p.get(SC_P_FILTER), -1.0f, 1.0f);
+        v.lastFilter = p.get(SC_P_FILTER);
+        v.lastReso = p.get(SC_P_RESO);
         const float q = 0.707f + clampf(p.get(SC_P_RESO), 0.0f, 1.0f) * 8.0f;
         v.filterMode = 0;
         if (f < -0.01f) {
@@ -714,6 +800,25 @@ struct SamplerCore {
         if (v.stretchSync > 0.0f) speed = (v.regionEnd - v.regionStart) / (v.stretchSync * sr * 60.0 / b / 4.0);
         else if (v.stretchRef >= 20.0) speed *= b / v.stretchRef;
         return std::min(8.0, std::max(0.05, speed));
+    }
+
+    void refreshVoice(Voice &v) {
+        const PadParams &p = params[v.pad];
+        const float gain = p.get(SC_P_GAIN) * v.velGain;
+        const float pan = clampf(p.get(SC_P_PAN), -1.0f, 1.0f);
+        const float angle = (pan + 1.0f) * 0.25f * dsp::kPi;
+        v.gainL = gain * std::cos(angle) * 1.41421356f;
+        v.gainR = gain * std::sin(angle) * 1.41421356f;
+        if (p.get(SC_P_FILTER) != v.lastFilter || p.get(SC_P_RESO) != v.lastReso) setVoiceFilter(v, p);
+        if (v.synth || v.bassRev) return;
+        const double ratio = std::pow(
+            2.0, (p.get(SC_P_PITCH) + v.note + v.oct + globalPitch.load(std::memory_order_relaxed)) / 12.0);
+        if (v.mode == 0) v.inc = v.inc < 0 ? -ratio : ratio;
+        else v.pitchRatio = ratio;
+        if (v.mode == 1) {
+            const double sp = stretchSpeed(v);
+            v.scanInc = v.scanInc < 0 ? -sp : sp;
+        }
     }
 
     void setupGrains(Voice &v, const PadParams &p, int mode, double ratio, bool reverse) {
@@ -939,7 +1044,8 @@ struct SamplerCore {
         v.inc = -ratio;
         v.pos = v.regionEnd;
         v.note = semisNow;
-        const float gain = p.get(SC_P_GAIN) * clampf(0.35f + 0.65f * velocity, 0.0f, 1.0f);
+        v.velGain = clampf(0.35f + 0.65f * velocity, 0.0f, 1.0f);
+        const float gain = p.get(SC_P_GAIN) * v.velGain;
         const float pan = clampf(p.get(SC_P_PAN), -1.0f, 1.0f);
         const float angle = (pan + 1.0f) * 0.25f * dsp::kPi;
         v.gainL = gain * std::cos(angle) * 1.41421356f;
@@ -1496,12 +1602,9 @@ struct SamplerCore {
                 if (cur != v.buf) v.active = false;
             }
 
-        // stretch : la vitesse suit le tempo, même pendant une note longue
+        // réglages du pad appliqués en direct aux notes qui sonnent (volume, pan, filtre, hauteur, stretch)
         for (auto &v : voices)
-            if (v.active && !v.synth && v.mode == 1) {
-                const double sp = stretchSpeed(v);
-                v.scanInc = v.scanInc < 0 ? -sp : sp;
-            }
+            if (v.active) refreshVoice(v);
 
         bool anySolo = false;
         for (int p = 0; p < SC_NUM_PADS; ++p)
@@ -1627,6 +1730,7 @@ struct SamplerCore {
         // ---- Étape A : séquenceur et voix, chaque voix écrit dans le bus de son pad
         blockStepCount = 0;
         for (int n = 0; n < frames; ++n) {
+            arpSample(isPlaying, sps, rec);
             // --- séquenceur, précis à l'échantillon près
             if (isPlaying) {
                 const int pat = currentPattern.load(std::memory_order_relaxed);
@@ -2016,6 +2120,32 @@ void sc_set_pad_param(SamplerCore *core, int pad, int param, float value) {
     if (!core || pad < 0 || pad >= SC_NUM_PADS || param < 0 || param >= SC_P_COUNT) return;
     if (!std::isfinite(value)) return;
     core->params[pad].v[param].store(value, std::memory_order_relaxed);
+}
+
+void sc_arp_set(SamplerCore *core, int mode, float rateSteps) {
+    if (!core) return;
+    core->arpMode.store(std::max(0, std::min(3, mode)));
+    if (std::isfinite(rateSteps)) core->arpRate.store(clampf(rateSteps, 0.25f, 4.0f));
+    if (mode <= 0)
+        for (auto &k : core->arpKeys) k.on.store(0);
+}
+
+void sc_arp_key(SamplerCore *core, int key, int on, int pad, float velocity, float semitones, int slice) {
+    if (!core || key < 0 || key >= 16) return;
+    auto &k = core->arpKeys[key];
+    if (on) {
+        if (pad < 0 || pad >= SC_NUM_PADS) return;
+        // une autre piste choisie : on repart de zéro
+        if (core->arpPad.load() != pad)
+            for (auto &o : core->arpKeys) o.on.store(0);
+        core->arpPad.store(pad);
+        k.semis.store(std::isfinite(semitones) ? semitones : 0.0f);
+        k.slice.store(slice);
+        k.vel.store(clampf(std::isfinite(velocity) ? velocity : 1.0f, 0.0f, 1.0f));
+        k.on.store(1, std::memory_order_release);
+    } else {
+        k.on.store(0, std::memory_order_release);
+    }
 }
 
 void sc_release(SamplerCore *core, int pad, float semitones, int slice) {

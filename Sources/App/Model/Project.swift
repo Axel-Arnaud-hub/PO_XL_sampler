@@ -368,6 +368,8 @@ struct Project: Codable {
     var patternLengths = [Int](repeating: 16, count: Layout.patterns)
     var chain: [Int] = []
     var chainOn = true                  // false : la chaîne est gardée mais seul le pattern choisi joue
+    var arpMode = 0                     // arpège du mode jouer : 0 off, 1 up, 2 down, 3 up-down
+    var arpRate: Float = 1              // durée d'une note en pas (0.5 = 1/32, 1 = 1/16, 2 = 1/8)
     var trackLengths: [[Int]] = []      // [pattern][pad], vide = 16 partout
     var fxAutomation: [[Int]] = []      // [pattern][pas] masque des effets enregistrés
     var patternMutes: [[Int]] = []      // [pattern] pads mutés sur ce pattern
@@ -403,6 +405,8 @@ struct Project: Codable {
         patternLengths = Array(lengths.prefix(Layout.patterns))
         chain = try c.decodeIfPresent([Int].self, forKey: .chain) ?? []
         chainOn = try c.decodeIfPresent(Bool.self, forKey: .chainOn) ?? true
+        arpMode = try c.decodeIfPresent(Int.self, forKey: .arpMode) ?? 0
+        arpRate = try c.decodeIfPresent(Float.self, forKey: .arpRate) ?? 1
         trackLengths = (try? c.decodeIfPresent([[Int]].self, forKey: .trackLengths)) ?? []
         fxAutomation = (try? c.decodeIfPresent([[Int]].self, forKey: .fxAutomation)) ?? []
         patternMutes = (try? c.decodeIfPresent([[Int]].self, forKey: .patternMutes)) ?? []

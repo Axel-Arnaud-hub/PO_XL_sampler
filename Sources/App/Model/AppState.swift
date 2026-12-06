@@ -77,7 +77,9 @@ final class AppState: ObservableObject {
     @Published var noFxHeld = false
     @Published var bank = 0
     @Published var selectedPad = 0          // 0..63
-    @Published var mode: PadMode = .sounds
+    @Published var mode: PadMode = .sounds {
+        didSet { if mode != oldValue { releaseArpKeys() } }
+    }
     @Published var pattern = 0              // pattern affiché et édité
     @Published var page = 0                 // page de 16 pas
     /// Grille fx en mode « edit » : toucher une case ouvre le choix de l'effet.
@@ -262,6 +264,13 @@ final class AppState: ObservableObject {
             }
         case .play:
             let pad = selectedPad
+            if project.arpMode > 0 {
+                let drum = project.pads[pad].kind == .drum
+                let semis = drum ? 0 : keySemitones(index)
+                sc_arp_key(core, Int32(index), 1, Int32(pad), vel, Float(semis), drum ? Int32(index) : -1)
+                lastVariation[pad] = drum ? index : semis
+                return
+            }
             if project.pads[pad].kind == .drum {
                 sc_trigger(core, Int32(pad), vel, 0, Int32(index))
                 lastVariation[pad] = index
@@ -305,6 +314,10 @@ final class AppState: ObservableObject {
         case .sounds:
             if recordingPad != nil { endSampling() } else { sc_release(core, Int32(padIndex(index)), 0, -1) }
         case .play:
+            if project.arpMode > 0 {
+                sc_arp_key(core, Int32(index), 0, 0, 0, 0, -1)
+                return
+            }
             // doigt levé : arrête les notes en boucle « tenu »
             let pad = selectedPad
             if project.pads[pad].kind == .drum {
@@ -736,6 +749,23 @@ final class AppState: ObservableObject {
         applyChain()
         if !project.chainOn { sc_set_pattern(core, Int32(pattern)) }
         markDirty()
+    }
+
+    // MARK: - Arpégiateur (mode jouer)
+
+    func applyArp() {
+        sc_arp_set(core, Int32(project.arpMode), project.arpRate)
+    }
+
+    func setArp(mode: Int? = nil, rate: Float? = nil) {
+        if let m = mode { project.arpMode = m }
+        if let r = rate { project.arpRate = r }
+        applyArp()
+        markDirty()
+    }
+
+    func releaseArpKeys() {
+        for k in 0..<16 { sc_arp_key(core, Int32(k), 0, 0, 0, 0, -1) }
     }
 
     func clearChain() {
@@ -1691,6 +1721,7 @@ final class AppState: ObservableObject {
         applyGlobals()
         applyBuses()
         applyChain()
+        applyArp()
         dirty = false
     }
 
@@ -1714,6 +1745,7 @@ final class AppState: ObservableObject {
         applyGlobals()
         applyBuses()
         applyChain()
+        applyArp()
         pattern = 0
         page = 0
         bank = 0
