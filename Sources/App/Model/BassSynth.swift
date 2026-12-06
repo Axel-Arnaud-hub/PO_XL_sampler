@@ -128,6 +128,8 @@ struct BassParams: Codable, Equatable {
     }
 
     static let presets: [BassParams] = [
+        // onde en dent de scie brute : filtre contourné, ni dérive ni saturation, enveloppe tenue
+        make("init", [0, 0, 0, 0, 0, 0, 20, 12000, 0, 0, 100, 1, 300, 0, 0, 0, 0.8, 0, 0.5, 1, 12, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0, 300, 0, 0, 20, 1, 10, 8, 0, 1, 0.3, 2]),
         make("acid", [0, 0, 0.15, 0, 0, 0, 20, 320, 0.8, 0.7, 170, 1, 105, 0.3, 0, 0.35, 1.13, 1, 0.5, 1, 12, 0.2, 0.9, 60, 0, 0, 2, 0, 0, 1, 0, 0.4, 0, 0, 300, 0, 0, 40]),
         make("donk", [1, 0, 0.2, 0, 1, 12, 18, 650, 0.5, 0.65, 60, 1, 170, 0.6, 0, 0.25, 1.55, 0, 0.32, 1, 12, 0.15, 0.5, 0, 0, 0, 2, 0, 0, 1, 0, 0.3, 0, 0, 300, 0, 0, 20]),
         // v3, calés sur les exemples d'Axel (spectre mesuré sur le contretemps) :

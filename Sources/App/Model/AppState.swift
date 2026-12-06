@@ -786,6 +786,130 @@ final class AppState: ObservableObject {
 
     /// Allume un pas avec la note active : dernière note jouée en mode Jouer,
     /// ou dernière note réglée sur un pas tenu en mode Pas.
+    // MARK: - Piano roll
+
+    struct RollNote: Equatable { var key: Int; var len: Int }  // key : demi-tons (mélodique) ou chop ; len 0 = libre
+
+    @Published var rollView = false        // onglet steps : grille ou piano roll
+    @Published var rollScaleOnly = false   // roll : notes de la gamme seulement
+    @Published var rollTops: [Int: Int] = [:]  // ligne du haut du roll, par pad
+    static let rollMaxNotes = 4
+
+    func rollNotes(_ pad: Int, _ step: Int, pattern p: Int? = nil) -> [RollNote] {
+        var n = [Int32](repeating: 0, count: 4), l = [Int32](repeating: 0, count: 4)
+        let c = Int(sc_get_step_notes(core, Int32(p ?? pattern), Int32(pad), Int32(step), &n, &l, 4))
+        return (0..<c).map { RollNote(key: Int(n[$0]), len: Int(l[$0])) }
+    }
+
+    func setRollNotes(_ pad: Int, _ step: Int, _ notes: [RollNote], velocity: Float? = nil, pattern p: Int? = nil) {
+        let pt = Int32(p ?? pattern)
+        let vel = velocity ?? max(0.001, sc_get_step_velocity(core, pt, Int32(pad), Int32(step)))
+        let keys = notes.prefix(Self.rollMaxNotes).map { Int32($0.key) }
+        let lens = notes.prefix(Self.rollMaxNotes).map { Int32($0.len) }
+        keys.withUnsafeBufferPointer { k in
+            lens.withUnsafeBufferPointer { l in
+                sc_set_step_notes(core, pt, Int32(pad), Int32(step), k.baseAddress, l.baseAddress, Int32(k.count),
+                                  vel > 0 ? vel : 1)
+            }
+        }
+    }
+
+    /// Note du roll qui couvre (key, step) : son pas de départ et sa durée.
+    func rollNoteCovering(_ pad: Int, key: Int, step: Int) -> (start: Int, note: RollNote)? {
+        for t in stride(from: step, through: max(0, step - 64), by: -1) {
+            if let n = rollNotes(pad, t).first(where: { $0.key == key }), t + max(1, n.len) > step { return (t, n) }
+        }
+        return nil
+    }
+
+    /// Tap dans le roll : enlève la note touchée, sinon pose une note libre.
+    func rollTap(pad: Int, key: Int, step: Int) {
+        if let hit = rollNoteCovering(pad, key: key, step: step) {
+            var notes = rollNotes(pad, hit.start)
+            notes.removeAll { $0.key == key }
+            setRollNotes(pad, hit.start, notes)
+        } else {
+            var notes = rollNotes(pad, step)
+            guard notes.count < Self.rollMaxNotes else { message = "4 notes max per step"; return }
+            notes.append(RollNote(key: key, len: 0))
+            setRollNotes(pad, step, notes, velocity: notes.count == 1 ? 1 : nil)
+            if notes.count > 1 && project.pads[pad].poly == 1 { setPoly(4, pad: pad) }
+            // on entend la note posée
+            let drum = project.pads[pad].kind == .drum
+            sc_trigger(core, Int32(pad), 0.9, drum ? 0 : Float(key), drum ? Int32(key) : -1)
+        }
+        lastVariation[pad] = key
+        stepsVersion &+= 1
+        markDirty()
+    }
+
+    /// Étire (ou raccourcit) la note qui part de `start` : durée en pas, 1 à 64.
+    func rollSetLength(pad: Int, key: Int, start: Int, len: Int) {
+        var notes = rollNotes(pad, start)
+        guard let i = notes.firstIndex(where: { $0.key == key }) else { return }
+        let l = max(1, min(64, len))
+        guard notes[i].len != l else { return }
+        notes[i].len = l
+        setRollNotes(pad, start, notes)
+        stepsVersion &+= 1
+        markDirty()
+    }
+
+    /// Pose une note et la tire tout de suite (glisser depuis une case vide).
+    func rollAddNote(pad: Int, key: Int, step: Int) -> Bool {
+        var notes = rollNotes(pad, step)
+        guard notes.count < Self.rollMaxNotes, !notes.contains(where: { $0.key == key }) else { return false }
+        notes.append(RollNote(key: key, len: 1))
+        setRollNotes(pad, step, notes, velocity: notes.count == 1 ? 1 : nil)
+        if notes.count > 1 && project.pads[pad].poly == 1 { setPoly(4, pad: pad) }
+        stepsVersion &+= 1
+        markDirty()
+        return true
+    }
+
+    func rollSetVelocity(pad: Int, step: Int, _ v: Float) {
+        let notes = rollNotes(pad, step)
+        guard !notes.isEmpty else { return }
+        setRollNotes(pad, step, notes, velocity: max(0.001, min(1, v)))
+        stepsVersion &+= 1
+        markDirty()
+    }
+
+    /// Lignes du roll, de haut en bas : demi-tons (tous ou ceux de la gamme) ou chops.
+    func rollRows(_ pad: Int) -> [Int] {
+        let cfg = project.pads[pad]
+        if cfg.kind == .drum {
+            let n = max(1, cfg.slices.count)
+            let top = min(n - 1, rollTops[pad] ?? min(15, n - 1))
+            return Array(stride(from: top, through: max(0, top - 15), by: -1))
+        }
+        var top = rollTops[pad] ?? (project.scaleRoot + 15)
+        top = max(-33, min(48, top))
+        var rows: [Int] = []
+        var k = top
+        while rows.count < 16 && k >= -48 {
+            if !rollScaleOnly || inScale(k) { rows.append(k) }
+            k -= 1
+        }
+        return rows
+    }
+
+    func inScale(_ semis: Int) -> Bool {
+        project.scaleType.intervals.contains(((semis - project.scaleRoot) % 12 + 12) % 12)
+    }
+
+    func rollScroll(_ pad: Int, up: Bool) {
+        let cfg = project.pads[pad]
+        if cfg.kind == .drum {
+            let n = max(1, cfg.slices.count)
+            let top = rollTops[pad] ?? min(15, n - 1)
+            rollTops[pad] = max(min(15, n - 1), min(n - 1, top + (up ? 8 : -8)))
+        } else {
+            let top = rollTops[pad] ?? (project.scaleRoot + 15)
+            rollTops[pad] = max(-33, min(48, top + (up ? 6 : -6)))
+        }
+    }
+
     func toggleStep(_ step: Int) {
         guard step < trackLength else { return }
         let on = stepVelocity(pad: selectedPad, step: step) > 0
@@ -845,6 +969,28 @@ final class AppState: ObservableObject {
                 Int(sc_get_step_retrigger(core, p, pad, s)))
     }
 
+    /// Notes de l'accord du pas (sans la note principale).
+    func stepChord(_ r: StepRef) -> [Int] { chordAt(Int32(r.pattern), Int32(r.pad), Int32(r.step)) }
+
+    func chordAt(_ p: Int32, _ pad: Int32, _ s: Int32) -> [Int] {
+        var buf = [Int32](repeating: 0, count: 4)
+        let n = Int(sc_get_step_chord(core, p, pad, s, &buf, 4))
+        return buf.prefix(n).map { Int($0) }
+    }
+
+    func setChordAt(_ p: Int32, _ pad: Int32, _ s: Int32, _ notes: [Int]) {
+        let arr = notes.prefix(3).map { Int32($0) }
+        arr.withUnsafeBufferPointer { sc_set_step_chord(core, p, pad, s, $0.baseAddress, Int32($0.count)) }
+    }
+
+    /// Accord du pas ; un pad mono passe en 4 voix pour que toutes les notes sonnent.
+    func setStepChord(_ r: StepRef, _ notes: [Int]) {
+        setChordAt(Int32(r.pattern), Int32(r.pad), Int32(r.step), notes)
+        if !notes.isEmpty && project.pads[r.pad].poly == 1 { setPoly(4, pad: r.pad) }
+        stepsVersion &+= 1
+        markDirty()
+    }
+
     func setStepDetail(_ r: StepRef, note: Int, velocity: Float, start: Float, end: Float, retrig: Int) {
         let (p, pad, s) = (Int32(r.pattern), Int32(r.pad), Int32(r.step))
         sc_set_step(core, p, pad, s, velocity, Float(note))
@@ -860,7 +1006,9 @@ final class AppState: ObservableObject {
         let d = stepDetail(r)
         let drum = project.pads[r.pad].kind == .drum
         // les réglages de début et fin ne passent que par le séquenceur : on écoute la note ou le chop
-        sc_trigger(core, Int32(r.pad), max(0.05, d.velocity), drum ? 0 : Float(d.note), drum ? Int32(d.note) : -1)
+        for n in [d.note] + stepChord(r) {
+            sc_trigger(core, Int32(r.pad), max(0.05, d.velocity), drum ? 0 : Float(n), drum ? Int32(n) : -1)
+        }
     }
 
     func clearPattern() {
@@ -895,6 +1043,8 @@ final class AppState: ObservableObject {
             sc_set_step(core, dst, pad, s, v, v > 0 ? sc_get_step_semitones(core, src, pad, s) : 0)
             sc_set_step_detail(core, dst, pad, s, sc_get_step_start(core, src, pad, s),
                                sc_get_step_end(core, src, pad, s), sc_get_step_retrigger(core, src, pad, s))
+            setChordAt(dst, pad, s, v > 0 ? chordAt(src, pad, s) : [])
+            if v > 0 { setRollNotes(Int(pad), Int(s), rollNotes(Int(pad), Int(s), pattern: Int(src)), velocity: v, pattern: Int(dst)) }
         }
         stepsVersion &+= 1
         message = "\(padLabel(selectedPad).lowercased()) steps → p\(target + 1)"
@@ -963,6 +1113,11 @@ final class AppState: ObservableObject {
                 sc_set_step(core, pt, dp, s, v, v > 0 ? sc_get_step_semitones(core, pt, sp, s) : 0)
                 sc_set_step_detail(core, pt, dp, s, sc_get_step_start(core, pt, sp, s),
                                    sc_get_step_end(core, pt, sp, s), sc_get_step_retrigger(core, pt, sp, s))
+                setChordAt(pt, dp, s, v > 0 ? chordAt(pt, sp, s) : [])
+                if v > 0 {
+                    let notes = rollNotes(Int(sp), Int(s), pattern: Int(pt))
+                    setRollNotes(Int(dp), Int(s), notes, velocity: v, pattern: Int(pt))
+                }
             }
         }
     }
@@ -1377,7 +1532,7 @@ final class AppState: ObservableObject {
     /// Transforme le pad en synthé de kick (preset bouncy par défaut).
     func makeKick(pad: Int) {
         var cfg = PadConfig(kind: .melodic)
-        cfg.kick = KickParams.presets[0]
+        cfg.kick = KickParams.presets.first { $0.preset == "bouncy" } ?? KickParams()
         cfg.sampleFile = "kick-" + UUID().uuidString
         cfg.name = "kick"
         project.pads[pad] = cfg
@@ -1600,9 +1755,12 @@ final class AppState: ObservableObject {
                         let note = sc_get_step_semitones(core, pp, pd, ss)
                         let st = sc_get_step_start(core, pp, pd, ss), en = sc_get_step_end(core, pp, pd, ss)
                         let rt = Int(sc_get_step_retrigger(core, pp, pd, ss))
+                        let ch = chordAt(pp, pd, ss)
+                        let lens = rollNotes(pad, s, pattern: p).map { $0.len }
                         steps.append(StepData(pattern: p, pad: pad, step: s, velocity: v, note: note,
                                               start: st >= 0 ? st : nil, end: en >= 0 ? en : nil,
-                                              retrig: rt > 1 ? rt : nil))
+                                              retrig: rt > 1 ? rt : nil, chord: ch.isEmpty ? nil : ch,
+                                              lens: lens.contains(where: { $0 > 0 }) ? lens : nil))
                     }
                 }
             }
@@ -1675,6 +1833,12 @@ final class AppState: ObservableObject {
             if s.start != nil || s.end != nil || s.retrig != nil {
                 sc_set_step_detail(core, Int32(s.pattern), Int32(s.pad), Int32(s.step), s.start ?? -1, s.end ?? -1,
                                    Int32(s.retrig ?? 0))
+            }
+            if let ch = s.chord, !ch.isEmpty { setChordAt(Int32(s.pattern), Int32(s.pad), Int32(s.step), ch) }
+            if let lens = s.lens {
+                var notes = rollNotes(s.pad, s.step, pattern: s.pattern)
+                for i in notes.indices where i < lens.count { notes[i].len = lens[i] }
+                setRollNotes(s.pad, s.step, notes, velocity: s.velocity, pattern: s.pattern)
             }
         }
         for (p, row) in project.trackLengths.prefix(Layout.patterns).enumerated() {

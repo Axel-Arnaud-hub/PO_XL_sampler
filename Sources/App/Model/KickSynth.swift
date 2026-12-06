@@ -2,7 +2,7 @@ import Foundation
 
 /// Réglages du synthé de kick (ordre = SC_K_* côté C++).
 struct KickParams: Codable, Equatable {
-    var tune: Float = 52           // Hz
+    var tune: Float = 65.41        // Hz (C2)
     var punch: Float = 30          // demi-tons
     var pitchDecay: Float = 28     // ms
     var length: Float = 320        // ms
@@ -20,16 +20,20 @@ struct KickParams: Codable, Equatable {
 
     static let driveNames = ["off", "soft", "hard", "gabber"]
 
+    /// Tous accordés sur C2 (65,41 Hz).
     static let presets: [KickParams] = [
-        KickParams(tune: 52, punch: 30, pitchDecay: 28, length: 320, curve: 0.15, click: 0.35,
+        // sinus tout simple avec une chute de hauteur, sans clic ni saturation
+        KickParams(tune: 65.41, punch: 24, pitchDecay: 40, length: 400, curve: 0.2, click: 0,
+                   driveType: 0, drive: 0, tone: 1, tail: 0, preset: "init"),
+        KickParams(tune: 65.41, punch: 30, pitchDecay: 28, length: 320, curve: 0.15, click: 0.35,
                    driveType: 1, drive: 0.25, tone: 0.85, tail: 0, preset: "bouncy"),
-        KickParams(tune: 55, punch: 36, pitchDecay: 22, length: 420, curve: 0.35, click: 0.45,
+        KickParams(tune: 65.41, punch: 36, pitchDecay: 22, length: 420, curve: 0.35, click: 0.45,
                    driveType: 1, drive: 0.55, tone: 0.72, tail: 0.2, preset: "hardbounce"),
-        KickParams(tune: 48, punch: 40, pitchDecay: 35, length: 650, curve: 0.55, click: 0.4,
+        KickParams(tune: 65.41, punch: 40, pitchDecay: 35, length: 650, curve: 0.55, click: 0.4,
                    driveType: 2, drive: 0.6, tone: 0.62, tail: 0.4, preset: "hard techno"),
-        KickParams(tune: 58, punch: 44, pitchDecay: 30, length: 800, curve: 0.8, click: 0.5,
+        KickParams(tune: 65.41, punch: 44, pitchDecay: 30, length: 800, curve: 0.8, click: 0.5,
                    driveType: 3, drive: 0.7, tone: 0.62, tail: 0.6, preset: "hardcore"),
-        KickParams(tune: 62, punch: 48, pitchDecay: 26, length: 700, curve: 0.85, click: 0.6,
+        KickParams(tune: 65.41, punch: 48, pitchDecay: 26, length: 700, curve: 0.85, click: 0.6,
                    driveType: 3, drive: 0.95, tone: 0.66, tail: 0.8, preset: "gabber"),
     ]
 

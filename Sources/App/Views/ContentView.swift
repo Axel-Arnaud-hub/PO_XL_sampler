@@ -15,7 +15,11 @@ struct ContentView: View {
             ContextBarView()
                 .frame(height: 92, alignment: .top)
             Spacer(minLength: 0)
-            PadGridContainer()
+            if state.mode == .steps && state.rollView {
+                PianoRollView()
+            } else {
+                PadGridContainer()
+            }
             Spacer(minLength: 0)
             BottomBarView(showEditor: $showEditor, showImporter: $showImporter, showSettings: $showSettings)
         }

@@ -120,8 +120,9 @@ glisse-les tous dans la playlist au même endroit, au tempo indiqué.
 
 Dans **éditer**, sur un pad vide : « créer un synthé de kick » (ou « → synthé
 kick » sur un pad qui contient un sample). L'écran du synthé montre la forme
-d'onde (touche-la pour écouter) et cinq presets : bouncy, hardbounce, hard
-techno, hardcore, gabber. Réglages : accord (avec la note), punch et vitesse de
+d'onde (touche-la pour écouter) et six presets : init (sinus simple avec chute
+de hauteur, sans clic ni saturation), bouncy, hardbounce, hard techno, hardcore,
+gabber. Tous sont accordés sur C2 (65,41 Hz), comme le synthé de basse. Réglages : accord (avec la note), punch et vitesse de
 la chute de hauteur, longueur, courbe (bouncy ou tenu), grondement de la
 queue, click, saturation (douce, dure, gabber), drive et tonalité.
 
@@ -168,6 +169,22 @@ Les réglages (volume, pan, filtre, hauteur, vitesse du stretch) s'appliquent to
 - Tap sur un pas : allumé / éteint. **Appui long** : réglages du pas (note ou
   chop, vélocité, début et fin du sample propres au pas, retrig ×2 à ×8).
   Vélocité à 0 % : le pas reste allumé mais muet, il coupe le son d'un pad mono.
+  **Accords** : « + note » ajoute jusqu'à 3 notes (ou chops) jouées avec celle du
+  pas, réglables avec − / + / ±12, ✕ pour en retirer une. Le pad passe en 4 voix
+  s'il était mono. En enregistrement live, des notes jouées ensemble (moins de
+  45 ms d'écart) s'ajoutent au même pas en accord (le pad doit être en poly pour
+  les entendre toutes). Sur la grille, un pas à plusieurs notes affiche sa note
+  principale et un point par note.
+- **Piano roll** : bouton « roll » dans la barre du mode pas. 16 lignes × les 16
+  pas de la page. Pad mélodique : « all » montre tous les demi-tons, « scale »
+  seulement ceux de la gamme du projet (la tonique est en couleur). Pad batterie :
+  une ligne par chop. ▲ ▼ font défiler les lignes.
+  - Tap sur une case vide : pose une note (elle joue jusqu'au bout du sample,
+    comme un pas normal). Tap sur une note : l'enlève.
+  - Glisser depuis une note : l'étire ou la raccourcit (le son est coupé à la fin
+    de la note). Glisser depuis une case vide : pose une note et la tire.
+  - Bande « vel » en bas : glisser pour régler la vélocité de chaque pas.
+  - Jusqu'à 4 notes par pas ; le pad passe en 4 voix s'il était mono.
 - La note (ou le chop) d'un pas tenu devient la **note active** : les pas
   allumés ensuite la prennent. Elle s'affiche à côté de la banque (♪ C3, chop 2).
 - Menu `N/M pas ▾` : longueur de la séquence du pad choisi (3 à 64 pas). Chaque
@@ -356,8 +373,11 @@ deviennent « rev 1 » et « dly 1 ».
 
 ## Synthé de basse v2
 
-Pad en mode basse > éditer. 13 presets : acid, donk, hardbounce, B3K, reese,
-hoover, 808 dive, house, gabber, wobble, reverse, electroclash, lofi.
+Pad en mode basse > éditer. 16 presets : init, acid, donk, hardbounce, 1tbsp,
+nanana, B3K, reese, hoover, 808 dive, house, gabber, wobble, reverse,
+electroclash, lofi. « init » = dent de scie brute (filtre contourné tant que la
+coupure est au maximum sans résonance ni enveloppe, pas de dérive, enveloppe
+tenue). Dans le piano roll, une note étirée fixe la durée de la note de basse.
 
 - **oscillateurs** : scie, carré (largeur réglable), sinus, triangle ;
   unisson 1 à 7 voix ; 2e oscillateur (octave, niveau, désaccord) ; bruit.

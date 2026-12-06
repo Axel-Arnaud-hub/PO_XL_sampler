@@ -643,5 +643,38 @@ snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4
     int z=0; for(int i=22001;i<29000;i++) if((L[i-1]<0)!=(L[i]<0)) z++; double f=z*48000.0/(2.0*7000);
     char m[128]; snprintf(m,128,"en direct : volume %.2f → %.2f, hauteur → %.0f Hz",a,c,f);
     CHECK(c<0.4f*a && f>400 && f<480,m); sc_destroy(b); }
+  // accords sur un pas : saisis à la main et enregistrés en live
+  { auto*b=sc_create(48000); int ns=48000; std::vector<float> sn(ns); for(int i=0;i<ns;i++) sn[i]=0.3f*sinf(2*M_PI*220*i/48000.0);
+    sc_load_sample(b,0,sn.data(),sn.data(),ns); sc_set_pad_sample(b,0,0); sc_set_pad_poly(b,0,4); sc_set_tempo(b,120);
+    sc_set_step(b,0,0,0,1,0); int ch[2]={4,7}; sc_set_step_chord(b,0,0,0,ch,2);
+    int got[4]; int n=sc_get_step_chord(b,0,0,0,got,4); CHECK(n==2 && got[0]==4 && got[1]==7,"accord écrit sur le pas");
+    sc_set_playing(b,1); std::vector<float> L(2048),R(2048); sc_render(b,L.data(),R.data(),256); sc_render(b,L.data(),R.data(),256);
+    int cnt[16]; sc_pad_voice_counts(b,0,cnt); char m[96]; snprintf(m,96,"accord : %d voix sur le pad",cnt[0]); CHECK(cnt[0]==3,m);
+    sc_set_step(b,0,0,0,0,0); CHECK(sc_get_step_chord(b,0,0,0,got,4)==0,"pas éteint : accord effacé");
+    // live : trois notes à 10 ms d'écart pendant la lecture → un pas avec accord
+    sc_set_recording(b,1); for(int k:{0,3,7}){ sc_trigger(b,0,1,(float)k,-1); for(int i=0;i<2;i++) sc_render(b,L.data(),R.data(),240); }
+    sc_set_recording(b,0); int steps=0, chordN=0; for(int s=0;s<16;s++) if(sc_get_step_velocity(b,0,0,s)>0){ steps++; chordN=sc_get_step_chord(b,0,0,s,got,4); }
+    snprintf(m,96,"accord enregistré en live : %d pas, %d notes en plus",steps,chordN); CHECK(steps==1 && chordN==2,m);
+    sc_destroy(b); }
+  // piano roll : notes du pas avec durée
+  { auto*b=sc_create(48000); int ns=96000; std::vector<float> sn(ns); for(int i=0;i<ns;i++) sn[i]=0.4f*sinf(2*M_PI*220*i/48000.0);
+    sc_load_sample(b,0,sn.data(),sn.data(),ns); sc_set_pad_sample(b,0,0); sc_set_pad_poly(b,0,4); sc_set_tempo(b,120);
+    int nt[3]={0,4,7}, ln[3]={2,0,2}; sc_set_step_notes(b,0,0,0,nt,ln,3,0.8f);
+    int gn[4], gl[4]; int n=sc_get_step_notes(b,0,0,0,gn,gl,4);
+    CHECK(n==3 && gn[1]==4 && gl[0]==2 && gl[1]==0 && fabsf(sc_get_step_velocity(b,0,0,0)-0.8f)<0.01f,"notes du pas relues (notes, durées, vélocité)");
+    sc_set_playing(b,1); std::vector<float> L(256),R(256); int cnt[16], early=0, late=0;
+    for(int k=0;k<70;k++){ sc_render(b,L.data(),R.data(),256); sc_pad_voice_counts(b,0,cnt); if(k==20) early=cnt[0]; if(k==65) late=cnt[0]; }
+    char m[96]; snprintf(m,96,"durée 2 pas : %d voix au début, %d après 2 pas (la note libre reste)",early,late); CHECK(early==3 && late==1,m);
+    sc_set_step_notes(b,0,0,0,nullptr,nullptr,0,0); CHECK(sc_get_step_notes(b,0,0,0,gn,gl,4)==0,"pas vidé");
+    sc_destroy(b); }
+  { // preset init : dent de scie brute, identique à chaque note, harmoniques en 1/n
+    float v[SC_B_COUNT]={0,0,0,0,0,0,20,12000,0,0,100,1,300,0,0,0,0.8f,0,0.5f,1,12,0,0,0,0,0,2,0,0,1,0,0,0,0,300,0,0,20,1,10,8,0,1,0.3f,2};
+    std::vector<float> a(48000),c(48000);
+    int na=sc_render_bass(v,SC_B_COUNT,48000,0,a.data(),48000), nc=sc_render_bass(v,SC_B_COUNT,48000,0,c.data(),48000);
+    double diff=0; for(int i=0;i<std::min(na,nc);++i) diff=std::max(diff,(double)std::fabs(a[i]-c[i]));
+    auto harm=[&](int h){ double re=0,im=0; double f=65.406*h; for(int i=2000;i<6000;++i){double ph=2*M_PI*f*i/48000; re+=a[i]*cos(ph); im+=a[i]*sin(ph);} return sqrt(re*re+im*im); };
+    double h1=harm(1),h2=harm(2),h3=harm(3),h8=harm(8);
+    char m[160]; snprintf(m,160,"init : notes identiques (écart %.1e), h2/h1 %.2f h3/h1 %.2f h8/h1 %.3f",diff,h2/h1,h3/h1,h8/h1);
+    CHECK(na>1000 && diff<1e-6 && fabs(h2/h1-0.5)<0.08 && fabs(h3/h1-0.333)<0.06 && fabs(h8/h1-0.125)<0.03,m); }
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

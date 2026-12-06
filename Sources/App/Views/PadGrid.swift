@@ -435,8 +435,10 @@ struct PadGridContainer: View {
             let on = inRange && state.stepVelocity(pad: state.selectedPad, step: step) > 0
             let isCurrent = state.isPlaying && live.trackStep == step && live.playingPattern == state.pattern
             var sub = ""
+            var count = 1
             if on {
                 let note = state.stepNote(pad: state.selectedPad, step: step)
+                count = 1 + state.chordAt(Int32(state.pattern), Int32(state.selectedPad), Int32(step)).count
                 sub = state.selected.kind == .drum ? "chop \(note + 1)" : state.noteLabel(note)
                 let r = Int(sc_get_step_retrigger(state.core, Int32(state.pattern), Int32(state.selectedPad), Int32(step)))
                 if r > 1 { sub += " ×\(r)" }
@@ -444,6 +446,7 @@ struct PadGridContainer: View {
             var cell = PadCellInfo(label: "\(step + 1)", sub: sub,
                                    fill: on ? .accent : (inRange ? .filled : .empty),
                                    bright: inRange && step % 4 == 0)
+            if count > 1 { cell.poly = count; cell.voices = count }
             if isCurrent { cell.border = .white; if !on { cell.fill = .soft } }
             return cell
         case .fx:

@@ -115,6 +115,7 @@ struct ContextBarView: View {
                 Text("♪ " + state.activeNoteLabel(state.selectedPad))
                     .font(Theme.mono(11, .medium)).foregroundStyle(accent).lineLimit(1)
                 Spacer()
+                PillButton(title: "roll", on: state.rollView, accent: accent) { state.rollView.toggle() }
                 if state.trackLength > 16 {
                     ForEach(0..<((state.trackLength + 15) / 16), id: \.self) { p in
                         PillButton(title: "\(p + 1)", on: state.page == p, accent: accent) { state.page = p }

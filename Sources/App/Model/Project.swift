@@ -338,6 +338,8 @@ struct StepData: Codable {
     var start: Float?    // réglages du pas (appui long) : nil = ceux du pad
     var end: Float?
     var retrig: Int?
+    var chord: [Int]?    // notes (ou chops) jouées en plus sur ce pas
+    var lens: [Int]?     // durée de chaque note en pas (note du pas puis accord), nil = toutes libres
 }
 
 /// Intensité d'un effet punch-in enregistrée sur un pas.

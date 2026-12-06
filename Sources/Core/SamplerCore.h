@@ -207,6 +207,14 @@ void sc_set_pattern_length(SamplerCore *core, int pattern, int steps);
 int sc_get_pattern_length(SamplerCore *core, int pattern);
 // velocity 0 = pas éteint. semitones = transposition de la note du pas.
 void sc_set_step(SamplerCore *core, int pattern, int pad, int step, float velocity, float semitones);
+// Accord du pas : jusqu'à 3 notes (ou chops) jouées avec la note du pas. Éteindre le pas efface l'accord.
+int sc_get_step_chord(SamplerCore *core, int pattern, int pad, int step, int *notes, int maxNotes);
+void sc_set_step_chord(SamplerCore *core, int pattern, int pad, int step, const int *notes, int count);
+// Piano roll : toutes les notes du pas d'un coup (note principale puis accord, 4 max) avec leur durée
+// en pas (0 = libre, le son joue en entier ; N = relâché au bout de N pas). count 0 = pas éteint.
+void sc_set_step_notes(SamplerCore *core, int pattern, int pad, int step, const int *notes, const int *lens, int count,
+                       float velocity);
+int sc_get_step_notes(SamplerCore *core, int pattern, int pad, int step, int *notes, int *lens, int maxNotes);
 float sc_get_step_velocity(SamplerCore *core, int pattern, int pad, int step);
 float sc_get_step_semitones(SamplerCore *core, int pattern, int pad, int step);
 // Réglages d'un pas (appui long en mode pas) : début et fin du sample (0..1, -1 = réglage du pad),

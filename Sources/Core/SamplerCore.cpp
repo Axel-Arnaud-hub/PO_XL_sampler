@@ -84,6 +84,7 @@ struct Voice {
     bool bassRev = false; // note de basse jouée à l'envers (fx reverse), lue dans un rendu de la note
     // réglages du pad suivis en direct pendant la note
     float velGain = 1;                // part de la vélocité dans le gain
+    int64_t gateLeft = 0;             // note du piano roll : samples avant le relâché (0 = libre)
     float lastFilter = -9, lastReso = -9;
     dsp::BassVoiceDSP bass;
     // modes stretch (1) et grain (2)
@@ -243,6 +244,16 @@ struct SamplerCore {
     std::vector<std::atomic<int8_t>> stepNote;
     // réglages par pas : début et fin du sample (0 = réglage du pad, sinon 1..255 → 0..1), retrigger (0/1 = une fois)
     std::vector<std::atomic<uint8_t>> stepStart, stepEnd, stepRetrig;
+    // accords : jusqu'à 3 notes (ou chops) en plus de la note du pas ; -128 = vide
+    static constexpr int kChord = 3;
+    static constexpr int8_t kNoNote = -128;
+    std::vector<std::atomic<int8_t>> stepChord;
+    // durée de chaque note du pas (case 0 = note principale, 1..3 = accord), en pas ; 0 = libre (son entier)
+    std::vector<std::atomic<uint8_t>> stepLen;
+    // enregistrement live : deux notes jouées ensemble (< 45 ms) sur le même pas font un accord
+    std::array<int, SC_NUM_PADS> lastRecIdx{};
+    std::array<uint64_t, SC_NUM_PADS> lastRecClock{};
+    uint64_t sampleClock = 0;
     // longueur de la séquence de chaque pad, par pattern (0 = longueur du pattern)
     std::vector<std::atomic<int>> trackLength;
     std::array<std::atomic<int>, SC_NUM_PADS> trackStepNow{};
@@ -381,7 +392,7 @@ struct SamplerCore {
         const int slice = drum ? k.slice.load(std::memory_order_relaxed) : -1;
         const float vel = k.vel.load(std::memory_order_relaxed);
         startVoice(pad, vel, semis, slice);
-        if (rec) recordLive(pad, vel, semis, slice);
+        if (rec) recordLive(pad, vel, semis, slice, false);
         arpSounding = true;
         arpVPad = pad;
         arpVSemis = semis;
@@ -426,6 +437,8 @@ struct SamplerCore {
           stepStart(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
           stepEnd(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
           stepRetrig(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
+          stepChord(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS * kChord),
+          stepLen(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS * (kChord + 1)),
           trackLength(SC_NUM_PATTERNS * SC_NUM_PADS),
           fxAuto(SC_NUM_PATTERNS * SC_MAX_STEPS),
           fxAutoAmt(SC_NUM_PATTERNS * SC_MAX_STEPS * SC_NUM_FX * SC_FX_SUBSTEPS) {
@@ -459,6 +472,9 @@ struct SamplerCore {
         for (auto &x : stepStart) x.store(0, std::memory_order_relaxed);
         for (auto &x : stepEnd) x.store(0, std::memory_order_relaxed);
         for (auto &x : stepRetrig) x.store(0, std::memory_order_relaxed);
+        for (auto &x : stepChord) x.store(kNoNote, std::memory_order_relaxed);
+        for (auto &x : stepLen) x.store(0, std::memory_order_relaxed);
+        lastRecIdx.fill(-1);
         for (auto &x : trackLength) x.store(0, std::memory_order_relaxed);
         for (auto &x : fxAuto) x.store(0, std::memory_order_relaxed);
         for (auto &x : fxAutoAmt) x.store(0, std::memory_order_relaxed);
@@ -1254,6 +1270,18 @@ struct SamplerCore {
         }
     }
 
+    // Durée d'une note du piano roll : la voix qui vient de partir se relâche au bout de len pas.
+    void setGate(int pad, int len, double sps) {
+        if (len <= 0) return;
+        for (auto &v : voices)
+            if (v.active && v.pad == pad && v.age == ageCounter) {
+                if (v.synth && !v.bassRev)  // synthé basse : la note dure la longueur du roll, avec sa propre relâche
+                    v.bass.length = std::max(0.03f, static_cast<float>(len * sps / sr));
+                else
+                    v.gateLeft = std::max<int64_t>(1, static_cast<int64_t>(len * sps));
+            }
+    }
+
     void firePadStep(int pad, int pat, int ls, bool anySolo, double sps) {
         const int idx = stepIndex(pat, pad, ls);
         const uint8_t vel = stepVel[idx].load(std::memory_order_relaxed);
@@ -1272,6 +1300,13 @@ struct SamplerCore {
         // vélocité minimale (1/255) = pas muet : il coupe la voix d'un pad mono sans rien jouer
         const float velF = vel <= 1 ? 0.0f : vel / 255.0f;
         startVoice(pad, velF, semis, slice, true, s0, s1);
+        setGate(pad, stepLen[idx * (kChord + 1)].load(std::memory_order_relaxed), sps);
+        for (int c = 0; c < kChord; ++c) {  // notes de l'accord
+            const int8_t n2 = stepChord[idx * kChord + c].load(std::memory_order_relaxed);
+            if (n2 == kNoNote) continue;
+            startVoice(pad, velF, drum ? 0.0f : static_cast<float>(n2), drum ? n2 : -1, true, s0, s1);
+            setGate(pad, stepLen[idx * (kChord + 1) + 1 + c].load(std::memory_order_relaxed), sps);
+        }
         const int r = stepRetrig[idx].load(std::memory_order_relaxed);
         if (r > 1) {
             Retrig &rt = retrig[pad];
@@ -1343,7 +1378,7 @@ struct SamplerCore {
         }
     }
 
-    void recordLive(int pad, float velocity, float semitones, int slice) {
+    void recordLive(int pad, float velocity, float semitones, int slice, bool allowChord = true) {
         // pads batterie : le pas mémorise le numéro de slice ; mélodiques : la transposition
         if (padKind[pad].load(std::memory_order_relaxed) == 1) semitones = static_cast<float>(std::max(0, slice));
         // quantification au pas le plus proche
@@ -1358,8 +1393,28 @@ struct SamplerCore {
             skipStep[pad] = s;  // le pas n'est pas encore parti (swing, départ) : pas de double
         }
         const int idx = stepIndex(pat, pad, s);
+        const int8_t nq = static_cast<int8_t>(clampf(std::round(semitones), -48, 48));
+        // jouée en même temps que la précédente sur ce pas : elle s'ajoute à l'accord
+        if (allowChord && lastRecIdx[pad] == idx && sampleClock - lastRecClock[pad] < static_cast<uint64_t>(0.045 * sr) &&
+            stepVel[idx].load(std::memory_order_relaxed) > 0) {
+            if (stepNote[idx].load(std::memory_order_relaxed) == nq) return;
+            for (int c = 0; c < kChord; ++c) {
+                auto &slot = stepChord[idx * kChord + c];
+                const int8_t cur = slot.load(std::memory_order_relaxed);
+                if (cur == nq) return;
+                if (cur == kNoNote) {
+                    slot.store(nq, std::memory_order_relaxed);
+                    return;
+                }
+            }
+            return;
+        }
+        lastRecIdx[pad] = idx;
+        lastRecClock[pad] = sampleClock;
+        for (int c = 0; c <= kChord; ++c) stepLen[idx * (kChord + 1) + c].store(0, std::memory_order_relaxed);
+        for (int c = 0; c < kChord; ++c) stepChord[idx * kChord + c].store(kNoNote, std::memory_order_relaxed);
         stepVel[idx].store(static_cast<uint8_t>(clampf(velocity, 0.004f, 1.0f) * 255.0f), std::memory_order_relaxed);
-        stepNote[idx].store(static_cast<int8_t>(clampf(std::round(semitones), -48, 48)), std::memory_order_relaxed);
+        stepNote[idx].store(nq, std::memory_order_relaxed);
         stepStart[idx].store(0, std::memory_order_relaxed);
         stepEnd[idx].store(0, std::memory_order_relaxed);
         stepRetrig[idx].store(0, std::memory_order_relaxed);
@@ -1604,7 +1659,16 @@ struct SamplerCore {
 
         // réglages du pad appliqués en direct aux notes qui sonnent (volume, pan, filtre, hauteur, stretch)
         for (auto &v : voices)
-            if (v.active) refreshVoice(v);
+            if (v.active) {
+                refreshVoice(v);
+                if (v.gateLeft > 0) {  // fin d'une note du piano roll
+                    v.gateLeft -= frames;
+                    if (v.gateLeft <= 0 && !v.stopping) {
+                        v.stopping = true;
+                        v.fadeInc = 1.0f / (v.synth ? 0.01f * sr : std::max(64.0f, v.releaseLen));
+                    }
+                }
+            }
 
         bool anySolo = false;
         for (int p = 0; p < SC_NUM_PADS; ++p)
@@ -2057,6 +2121,7 @@ struct SamplerCore {
         for (int p = 0; p < SC_NUM_PADS; ++p) padVoiceCount[p].store(counts[p], std::memory_order_relaxed);
         for (int b = 0; b < SC_NUM_BANKS; ++b) activeMask[b].store(masks[b], std::memory_order_relaxed);
         renderCount.fetch_add(1, std::memory_order_release);
+        sampleClock += static_cast<uint64_t>(frames);
     }
 };
 
@@ -2353,6 +2418,70 @@ void sc_set_step(SamplerCore *core, int pattern, int pad, int step, float veloci
     const uint8_t q = v <= 0 ? 0 : static_cast<uint8_t>(std::max(1.0f, v * 255.0f));
     core->stepNote[idx].store(static_cast<int8_t>(clampf(std::round(semitones), -48, 48)));
     core->stepVel[idx].store(q);
+    if (q == 0) {  // pas éteint : l'accord et les durées partent avec
+        for (int c = 0; c < SamplerCore::kChord; ++c) core->stepChord[idx * SamplerCore::kChord + c].store(SamplerCore::kNoNote);
+        for (int c = 0; c <= SamplerCore::kChord; ++c) core->stepLen[idx * (SamplerCore::kChord + 1) + c].store(0);
+    }
+}
+
+void sc_set_step_notes(SamplerCore *core, int pattern, int pad, int step, const int *notes, const int *lens, int count,
+                       float velocity) {
+    if (!core || !validStep(pattern, pad, step)) return;
+    const int idx = SamplerCore::stepIndex(pattern, pad, step);
+    const int K = SamplerCore::kChord;
+    count = notes ? std::max(0, std::min(count, K + 1)) : 0;
+    if (count == 0) {
+        sc_set_step(core, pattern, pad, step, 0, 0);
+        return;
+    }
+    const float v = std::isfinite(velocity) ? clampf(velocity, 0.0f, 1.0f) : 1.0f;
+    core->stepNote[idx].store(static_cast<int8_t>(std::max(-48, std::min(48, notes[0]))));
+    for (int c = 0; c < K; ++c)
+        core->stepChord[idx * K + c].store(c + 1 < count ? static_cast<int8_t>(std::max(-48, std::min(48, notes[c + 1])))
+                                                         : SamplerCore::kNoNote);
+    for (int c = 0; c <= K; ++c)
+        core->stepLen[idx * (K + 1) + c].store(lens && c < count ? static_cast<uint8_t>(std::max(0, std::min(64, lens[c]))) : 0);
+    core->stepVel[idx].store(static_cast<uint8_t>(std::max(1.0f, v * 255.0f)));
+}
+
+int sc_get_step_notes(SamplerCore *core, int pattern, int pad, int step, int *notes, int *lens, int maxNotes) {
+    if (!core || !validStep(pattern, pad, step) || !notes || maxNotes <= 0) return 0;
+    const int idx = SamplerCore::stepIndex(pattern, pad, step);
+    if (core->stepVel[idx].load() == 0) return 0;
+    const int K = SamplerCore::kChord;
+    int n = 0;
+    notes[n] = core->stepNote[idx].load();
+    if (lens) lens[n] = core->stepLen[idx * (K + 1)].load();
+    ++n;
+    for (int c = 0; c < K && n < maxNotes; ++c) {
+        const int8_t x = core->stepChord[idx * K + c].load();
+        if (x == SamplerCore::kNoNote) continue;
+        notes[n] = x;
+        if (lens) lens[n] = core->stepLen[idx * (K + 1) + 1 + c].load();
+        ++n;
+    }
+    return n;
+}
+
+int sc_get_step_chord(SamplerCore *core, int pattern, int pad, int step, int *notes, int maxNotes) {
+    if (!core || !validStep(pattern, pad, step) || !notes) return 0;
+    const int idx = SamplerCore::stepIndex(pattern, pad, step);
+    int n = 0;
+    for (int c = 0; c < SamplerCore::kChord && n < maxNotes; ++c) {
+        const int8_t v = core->stepChord[idx * SamplerCore::kChord + c].load();
+        if (v != SamplerCore::kNoNote) notes[n++] = v;
+    }
+    return n;
+}
+
+void sc_set_step_chord(SamplerCore *core, int pattern, int pad, int step, const int *notes, int count) {
+    if (!core || !validStep(pattern, pad, step)) return;
+    const int idx = SamplerCore::stepIndex(pattern, pad, step);
+    for (int c = 0; c < SamplerCore::kChord; ++c) {
+        const bool has = notes && c < count;
+        core->stepChord[idx * SamplerCore::kChord + c].store(
+            has ? static_cast<int8_t>(std::max(-48, std::min(48, notes[c]))) : SamplerCore::kNoNote);
+    }
 }
 
 float sc_get_step_velocity(SamplerCore *core, int pattern, int pad, int step) {
@@ -2416,6 +2545,8 @@ void sc_clear_pattern(SamplerCore *core, int pattern) {
             core->stepStart[idx].store(0);
             core->stepEnd[idx].store(0);
             core->stepRetrig[idx].store(0);
+            for (int c = 0; c < SamplerCore::kChord; ++c) core->stepChord[idx * SamplerCore::kChord + c].store(SamplerCore::kNoNote);
+            for (int c = 0; c <= SamplerCore::kChord; ++c) core->stepLen[idx * (SamplerCore::kChord + 1) + c].store(0);
         }
     sc_clear_fx_automation(core, pattern);
 }
@@ -2430,6 +2561,10 @@ void sc_copy_pattern(SamplerCore *core, int from, int to) {
             core->stepStart[b].store(core->stepStart[a].load());
             core->stepEnd[b].store(core->stepEnd[a].load());
             core->stepRetrig[b].store(core->stepRetrig[a].load());
+            for (int c = 0; c < SamplerCore::kChord; ++c)
+                core->stepChord[b * SamplerCore::kChord + c].store(core->stepChord[a * SamplerCore::kChord + c].load());
+            for (int c = 0; c <= SamplerCore::kChord; ++c)
+                core->stepLen[b * (SamplerCore::kChord + 1) + c].store(core->stepLen[a * (SamplerCore::kChord + 1) + c].load());
         }
     for (int pad = 0; pad < SC_NUM_PADS; ++pad)
         core->trackLength[to * SC_NUM_PADS + pad].store(core->trackLength[from * SC_NUM_PADS + pad].load());
@@ -2948,6 +3083,8 @@ static SamplerCore *cloneForBounce(SamplerCore *core) {
     copyAtomics(c->stepStart, core->stepStart);
     copyAtomics(c->stepEnd, core->stepEnd);
     copyAtomics(c->stepRetrig, core->stepRetrig);
+    copyAtomics(c->stepChord, core->stepChord);
+    copyAtomics(c->stepLen, core->stepLen);
     copyAtomics(c->trackLength, core->trackLength);
     for (int b = 0; b < SC_NUM_BUSES; ++b) {
         copyAtomics(c->busParams[b], core->busParams[b]);

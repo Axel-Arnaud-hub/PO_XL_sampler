@@ -13,6 +13,7 @@ struct StepEditorView: View {
     @State private var end: Float = 1
     @State private var retrig = 1
     @State private var loaded = false
+    @State private var chord: [Int] = []  // notes jouées en plus sur ce pas
 
     private var cfg: PadConfig { state.project.pads[ref.pad] }
     private var accent: Color { state.accent.color }
@@ -46,6 +47,35 @@ struct StepEditorView: View {
                     PillButton(title: "+12", accent: accent) { note = min(48, note + 12); commit() }
                 }
                 Spacer()
+            }
+
+            // accord : notes (ou chops) jouées en même temps
+            ForEach(chord.indices, id: \.self) { i in
+                HStack(spacing: 6) {
+                    Text("+").font(Theme.mono(11)).foregroundStyle(Theme.dim).frame(width: 30, alignment: .leading)
+                    PillButton(title: "−", accent: accent) { moveChord(i, -1) }
+                    Text(drum ? "\(chord[i] + 1)" : state.noteLabel(chord[i]))
+                        .font(Theme.mono(15, .heavy)).foregroundStyle(accent)
+                        .frame(minWidth: 56)
+                    PillButton(title: "+", accent: accent) { moveChord(i, 1) }
+                    if !drum {
+                        PillButton(title: "−12", accent: accent) { moveChord(i, -12) }
+                        PillButton(title: "+12", accent: accent) { moveChord(i, 12) }
+                    }
+                    PillButton(title: "✕", accent: accent) {
+                        chord.remove(at: i)
+                        state.setStepChord(ref, chord)
+                    }
+                    Spacer()
+                }
+            }
+            if chord.count < 3 {
+                PillButton(title: "+ note", accent: accent) {
+                    let base = chord.last ?? note
+                    let next = drum ? min(max(0, cfg.slices.count - 1), base + 1) : min(48, base + 4)
+                    chord.append(next)
+                    state.setStepChord(ref, chord)
+                }
             }
 
             ParamSlider(title: "velocity", value: Binding(get: { velocity }, set: { velocity = $0; commit() }),
@@ -114,7 +144,15 @@ struct StepEditorView: View {
         start = d.start >= 0 ? d.start : cfg.start
         end = d.end >= 0 ? d.end : cfg.end
         retrig = max(1, d.retrig)
+        chord = state.stepChord(ref)
         loaded = true
+    }
+
+    private func moveChord(_ i: Int, _ delta: Int) {
+        guard chord.indices.contains(i) else { return }
+        let lo = drum ? 0 : -48, hi = drum ? max(0, cfg.slices.count - 1) : 48
+        chord[i] = min(hi, max(lo, chord[i] + delta))
+        state.setStepChord(ref, chord)
     }
 
     private func commit() {

@@ -341,6 +341,9 @@ struct BassVoiceDSP {
         const float pre = clampf(p[SC_B_PREDRIVE], 0.0f, 1.0f);
         const float preG = dbToGain(pre * 26.0f);
         const float preNorm = 1.0f / std::max(0.35f, ftanh(std::min(3.0f, preG * 0.6f)));
+        // filtre grand ouvert, sans résonance ni modulation : contourné (onde brute, preset init)
+        const bool filterOpen = ftype <= 2 && p[SC_B_CUTOFF] >= 11999.0f && p[SC_B_RESO] < 0.001f &&
+                                p[SC_B_FENV] < 0.001f && accent <= 0.0f && !(lfoDest == 0 && lfoDepth > 0.001f);
         float out2[2];
         for (int h = 0; h < 2; ++h) {
             float s = 0;
@@ -370,7 +373,9 @@ struct BassVoiceDSP {
 
             // filtre en échelle non linéaire
             float y;
-            if (ftype == 1) {  // diode (303) : réinjection passée au passe-haut, 4e étage plus lent
+            if (filterOpen) {
+                y = s;
+            } else if (ftype == 1) {  // diode (303) : réinjection passée au passe-haut, 4e étage plus lent
                 fbHp += 0.006f * (s4 - fbHp);
                 const float u = ftanh(s - k * 1.1f * (s4 - fbHp));
                 s1 += g * (u - ftanh(s1));
