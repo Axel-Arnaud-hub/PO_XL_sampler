@@ -18,7 +18,7 @@ struct KickParams: Codable, Equatable {
         [tune, punch, pitchDecay, length, curve, click, Float(driveType), drive, tone, tail]
     }
 
-    static let driveNames = ["off", "douce", "dure", "gabber"]
+    static let driveNames = ["off", "soft", "hard", "gabber"]
 
     static let presets: [KickParams] = [
         KickParams(tune: 52, punch: 30, pitchDecay: 28, length: 320, curve: 0.15, click: 0.35,
@@ -49,6 +49,6 @@ struct KickParams: Codable, Equatable {
     var noteName: String {
         let midi = 69 + 12 * log2(Double(tune) / 440)
         let n = Int(midi.rounded())
-        return "\(noteNames[((n % 12) + 12) % 12].lowercased())\(n / 12 - 1)"
+        return "\(noteNames[((n % 12) + 12) % 12])\(n / 12 - 1)"
     }
 }

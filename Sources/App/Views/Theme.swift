@@ -20,6 +20,16 @@ enum Accent: String, CaseIterable, Identifiable {
     case pink = "rose"
     case orange = "orange"
     var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .lime: return "lime"
+        case .white: return "white"
+        case .red: return "red"
+        case .cyan: return "cyan"
+        case .pink: return "pink"
+        case .orange: return "orange"
+        }
+    }
 
     var uiColor: UIColor {
         switch self {
@@ -41,6 +51,7 @@ enum Appearance: String, CaseIterable, Identifiable {
     case light = "clair"
     case system = "auto"
     var id: String { rawValue }
+    var title: String { self == .dark ? "dark" : (self == .light ? "light" : "auto") }
     var scheme: ColorScheme? {
         switch self {
         case .dark: return .dark
@@ -109,7 +120,7 @@ struct BankPicker: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Text("banque").font(Theme.mono(11)).foregroundStyle(Theme.dim).padding(.trailing, 4)
+            Text("bank").font(Theme.mono(11)).foregroundStyle(Theme.dim).padding(.trailing, 4)
             ForEach(0..<Layout.banks, id: \.self) { b in
                 Button {
                     state.setBank(b)

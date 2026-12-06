@@ -21,10 +21,10 @@ struct StepEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("> pas \(ref.step + 1) · \(state.padLabel(ref.pad).lowercased()) \(cfg.name)")
+                Text("> step \(ref.step + 1) · \(state.padLabel(ref.pad).lowercased()) \(cfg.name)")
                     .font(Theme.mono(13, .bold)).foregroundStyle(Theme.text).lineLimit(1)
                 Spacer()
-                PillButton(title: "écouter", icon: "play.fill", on: true, accent: accent) {
+                PillButton(title: "play", icon: "play.fill", on: true, accent: accent) {
                     commit()
                     state.auditionStep(ref)
                 }
@@ -48,13 +48,13 @@ struct StepEditorView: View {
                 Spacer()
             }
 
-            ParamSlider(title: "vélocité", value: Binding(get: { velocity }, set: { velocity = $0; commit() }),
+            ParamSlider(title: "velocity", value: Binding(get: { velocity }, set: { velocity = $0; commit() }),
                         range: 0.05...1) { v in String(format: "%.0f %%", v * 100) }
 
             // début et fin du sample pour ce pas
             HStack(spacing: 6) {
-                PillButton(title: "début/fin du pad", on: !custom, accent: accent) { custom = false; commit() }
-                PillButton(title: "propres au pas", on: custom, accent: accent) {
+                PillButton(title: "pad start/end", on: !custom, accent: accent) { custom = false; commit() }
+                PillButton(title: "per step", on: custom, accent: accent) {
                     if !custom {
                         custom = true
                         start = cfg.start
@@ -68,8 +68,9 @@ struct StepEditorView: View {
                 WaveformView(peaks: state.peaks(for: ref.pad),
                              start: Binding(get: { start }, set: { start = $0; commit() }),
                              end: Binding(get: { end }, set: { end = $0; commit() }),
-                             accent: accent)
-                    .frame(height: 80)
+                             accent: accent,
+                             detail: { lo, hi in state.zoomPeaks(ref.pad, from: lo, to: hi, normalize: false) })
+                    .frame(height: 96)
             }
 
             HStack(spacing: 6) {
@@ -91,7 +92,7 @@ struct StepEditorView: View {
                     state.markDirty()
                     dismiss()
                 } label: {
-                    Text("effacer le pas").font(Theme.mono(11, .medium))
+                    Text("clear step").font(Theme.mono(11, .medium))
                 }
                 Spacer()
                 Button("ok") { dismiss() }.font(Theme.mono(13, .bold))

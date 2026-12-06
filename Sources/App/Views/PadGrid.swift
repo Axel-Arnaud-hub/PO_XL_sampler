@@ -13,6 +13,7 @@ struct PadCellInfo: Equatable {
     var bright = false
     var poly = 1     // pad polyphonique : nombre de points affichés
     var voices = 0   // points allumés = voix qui sonnent
+    var level: Float? = nil  // fx à intensité réglable : jauge (0…1)
 }
 
 /// Grille 4x4 en UIKit : vrai multitouch, déclenchement au contact,
@@ -24,6 +25,13 @@ final class PadGridUIView: UIView {
     var onLongPress: ((Int) -> Void)?
     var tapOnRelease = false
     var hapticsOn = true
+    /// Pads dont l'intensité se règle en glissant le doigt (mode fx).
+    var dragPads: Set<Int> = []
+    var levelFor: ((Int) -> Float)?
+    var onLevel: ((Int, Float, Bool) -> Void)?
+    private struct Drag { let pad: Int; let startY: CGFloat; let start: Float; var value: Float }
+    private var drags: [ObjectIdentifier: Drag] = [:]
+    private let tick = UISelectionFeedbackGenerator()
     private var pressTimers: [ObjectIdentifier: Timer] = [:]
     private var longPressed: Set<ObjectIdentifier> = []
     private var downVelocity: [ObjectIdentifier: Float] = [:]
@@ -98,6 +106,12 @@ final class PadGridUIView: UIView {
                 pressTimers[key] = timer
                 continue
             }
+            if dragPads.contains(pad) {
+                let start = levelFor?(pad) ?? 0.5
+                drags[ObjectIdentifier(touch)] = Drag(pad: pad, startY: point.y, start: start, value: start)
+                cells[pad].setLevel(start, dragging: true, accent: accent)
+                tick.prepare()
+            }
             if !alreadyHeld {
                 onDown?(pad, velocity)
                 if hapticsOn {
@@ -105,6 +119,23 @@ final class PadGridUIView: UIView {
                     haptic.prepare()
                 }
             }
+        }
+    }
+
+    /// Glisser vers le haut : plus d'effet (filtres : coupure plus haute). Toute la course = 1,4 hauteur de pad.
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for touch in touches {
+            let key = ObjectIdentifier(touch)
+            guard var d = drags[key] else { continue }
+            let h = max(1, cells[d.pad].frame.height)
+            let y = touch.location(in: self).y
+            let v = Float(min(1, max(0, CGFloat(d.start) + (d.startY - y) / (h * 1.4))))
+            guard v != d.value else { continue }
+            if hapticsOn, (v == 0 || v == 1) { tick.selectionChanged() }
+            d.value = v
+            drags[key] = d
+            cells[d.pad].setLevel(v, dragging: true, accent: accent)
+            onLevel?(d.pad, v, false)
         }
     }
 
@@ -118,6 +149,10 @@ final class PadGridUIView: UIView {
             pressTimers.removeValue(forKey: key)?.invalidate()
             let wasLong = longPressed.remove(key) != nil
             let vel = downVelocity.removeValue(forKey: key) ?? 1
+            if let d = drags.removeValue(forKey: key) {
+                onLevel?(d.pad, d.value, true)
+                cells[pad].setLevel(d.value, dragging: false, accent: accent)
+            }
             if tapOnRelease {
                 cells[pad].setPressed(false, accent: accent)
                 if !wasLong && !cancelled {
@@ -143,6 +178,10 @@ final class PadCellView: UIView {
     private let sub = UILabel()
     private let tagLabel = UILabel()
     private var dots: [CALayer] = []
+    private let gauge = CALayer()
+    private let gaugeLine = CALayer()
+    private var gaugeValue: Float?
+    private var dragging = false
     private var info = PadCellInfo(label: "")
     private var pressed = false
 
@@ -157,6 +196,10 @@ final class PadCellView: UIView {
         sub.font = .monospacedSystemFont(ofSize: 9, weight: .regular)
         sub.textAlignment = .right
         tagLabel.font = .monospacedSystemFont(ofSize: 9, weight: .regular)
+        gauge.isHidden = true
+        gaugeLine.isHidden = true
+        layer.addSublayer(gauge)
+        layer.addSublayer(gaugeLine)
         addSubview(label)
         addSubview(sub)
         addSubview(tagLabel)
@@ -187,6 +230,7 @@ final class PadCellView: UIView {
         }
         tagLabel.frame = CGRect(x: 7, y: 6, width: w / 2, height: 12)
         layoutDots()
+        layoutGauge()
     }
 
     /// Rangée de points en haut du pad : un par voix possible.
@@ -207,11 +251,40 @@ final class PadCellView: UIView {
         CATransaction.commit()
     }
 
+    /// Jauge d'intensité : remplissage depuis le bas jusqu'au niveau, trait de 2 px au niveau.
+    private func layoutGauge() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let v = gaugeValue {
+            let h = bounds.height * CGFloat(v)
+            gauge.isHidden = false
+            gaugeLine.isHidden = false
+            gauge.frame = CGRect(x: 0, y: bounds.height - h, width: bounds.width, height: h)
+            gaugeLine.frame = CGRect(x: 0, y: max(0, bounds.height - h - 1), width: bounds.width, height: 2)
+        } else {
+            gauge.isHidden = true
+            gaugeLine.isHidden = true
+        }
+        CATransaction.commit()
+    }
+
+    func setLevel(_ v: Float, dragging on: Bool, accent: UIColor) {
+        gaugeValue = v
+        dragging = on
+        sub.text = on ? String(format: "%d", Int((v * 100).rounded())) : info.sub
+        layoutGauge()
+        redraw(accent: accent)
+    }
+
     func apply(_ newInfo: PadCellInfo, accent: UIColor) {
         let relayout = newInfo.poly != info.poly || newInfo.tag.isEmpty != info.tag.isEmpty
         info = newInfo
         label.text = info.label
-        sub.text = info.sub
+        if !dragging {
+            sub.text = info.sub
+            gaugeValue = info.level
+            layoutGauge()
+        }
         tagLabel.text = info.tag
         if relayout { setNeedsLayout() }
         redraw(accent: accent)
@@ -261,6 +334,12 @@ final class PadCellView: UIView {
             layer.borderWidth = 2
         }
         let ink = r(Theme.uiOnAccent)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let gaugeInk = onAccent ? ink : accent
+        gauge.backgroundColor = gaugeInk.withAlphaComponent(onAccent ? 0.18 : 0.12).cgColor
+        gaugeLine.backgroundColor = gaugeInk.withAlphaComponent(onAccent ? 0.9 : 0.6).cgColor
+        CATransaction.commit()
         let textColor: UIColor = onAccent ? (info.fill == .white && !pressed ? r(Theme.uiBackground) : ink)
                                           : (info.bright ? r(Theme.uiText) : r(Theme.uiFaint))
         label.textColor = textColor
@@ -285,6 +364,9 @@ struct PadGrid: UIViewRepresentable {
     let onUp: (Int) -> Void
     var tapOnRelease = false
     var onLongPress: ((Int) -> Void)? = nil
+    var dragPads: Set<Int> = []
+    var levelFor: ((Int) -> Float)? = nil
+    var onLevel: ((Int, Float, Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> PadGridUIView {
         PadGridUIView(frame: .zero)
@@ -296,6 +378,9 @@ struct PadGrid: UIViewRepresentable {
         view.hapticsOn = haptics
         view.tapOnRelease = tapOnRelease
         view.onLongPress = onLongPress
+        view.dragPads = dragPads
+        view.levelFor = levelFor
+        view.onLevel = onLevel
         view.update(infos: infos, accent: accent)
     }
 }
@@ -310,7 +395,10 @@ struct PadGridContainer: View {
                 onDown: { index, velocity in state.padDown(index, velocity: velocity) },
                 onUp: { index in state.padUp(index) },
                 tapOnRelease: state.mode == .steps,
-                onLongPress: { index in state.longPressStep(index) })
+                onLongPress: { index in state.longPressStep(index) },
+                dragPads: state.mode == .fx ? AppState.fxWithAmount : [],
+                levelFor: { fx in state.fxLevel(fx) },
+                onLevel: { fx, v, commit in state.setFxLevel(fx, v, commit: commit) })
         .aspectRatio(1, contentMode: .fit)
     }
 
@@ -325,7 +413,7 @@ struct PadGridContainer: View {
             if state.recordingPad == pad { return PadCellInfo(label: "● rec", fill: .red) }
             let has = cfg.hasContent
             return PadCellInfo(label: has ? cfg.name : "",
-                               sub: cfg.bass != nil ? "bass" : (cfg.kick != nil ? "kick" : (cfg.kind == .drum ? "batt" : "mélo")),
+                               sub: cfg.bass != nil ? "bass" : (cfg.kick != nil ? "kick" : (cfg.kind == .drum ? "drum" : "mel")),
                                tag: String(format: "%02d", index + 1),
                                fill: sounding ? .soft : (has ? .filled : .empty),
                                border: pad == state.selectedPad ? .accent : .normal,
@@ -358,7 +446,9 @@ struct PadGridContainer: View {
             if isCurrent { cell.border = .white; if !on { cell.fill = .soft } }
             return cell
         case .fx:
-            return PadCellInfo(label: fxNames[index], fill: .filled, bright: true)
+            var cell = PadCellInfo(label: fxNames[index], fill: .filled, bright: true)
+            if AppState.fxWithAmount.contains(index) { cell.level = state.fxLevels[index] }
+            return cell
         case .mix:
             let name = cfg.hasContent ? cfg.name : ""
             let tag = String(format: "%02d", index + 1)

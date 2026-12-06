@@ -16,6 +16,7 @@ enum PadParam: Int32 {
     case mode, speed, sync, grainSize, grainDensity, grainSpray, grainScan, grainSpread
     case loop, loopStart, loopEnd, holdSteps
     case reverbBus, delayBus
+    case nudge
 }
 
 /// Type d'un bus d'effets (SC_BUS_*).
@@ -47,7 +48,7 @@ enum BusParam: Int, CaseIterable {
 }
 
 /// Réponses impulsionnelles intégrées (sc_make_ir).
-let irNames = ["pièce", "hall", "plate", "cathédrale", "ressort", "tôle", "lo-fi", "inversée"]
+let irNames = ["room", "hall", "plate", "cathedral", "spring", "sheet", "lo-fi", "reversed"]
 
 /// Bus d'effets du mix. slot = emplacement dans le moteur (0..7).
 struct FxBus: Codable, Identifiable, Equatable {
@@ -113,10 +114,10 @@ enum DriveType: Int, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .off: return "off"
-        case .soft: return "douce"
-        case .tube: return "lampe"
-        case .hard: return "dure"
-        case .fold: return "repli"
+        case .soft: return "soft"
+        case .tube: return "tube"
+        case .hard: return "hard"
+        case .fold: return "fold"
         case .gabber: return "gabber"
         }
     }
@@ -131,7 +132,7 @@ struct DrivePreset: Identifiable {
     var id: String { name }
 
     static let all: [DrivePreset] = [
-        DrivePreset(name: "chaud", type: .tube, drive: 0.25, tone: 0.85, mix: 1),
+        DrivePreset(name: "warm", type: .tube, drive: 0.25, tone: 0.85, mix: 1),
         DrivePreset(name: "tape", type: .soft, drive: 0.35, tone: 0.75, mix: 1),
         DrivePreset(name: "crunch", type: .hard, drive: 0.45, tone: 0.8, mix: 1),
         DrivePreset(name: "hard techno", type: .soft, drive: 0.7, tone: 0.65, mix: 1),
@@ -153,6 +154,20 @@ enum ScaleType: String, Codable, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// Nom affiché (la valeur brute, en français, reste celle des projets sauvés).
+    var title: String {
+        switch self {
+        case .minor: return "minor"
+        case .major: return "major"
+        case .dorian: return "dorian"
+        case .phrygian: return "phrygian"
+        case .harmonicMinor: return "harmonic minor"
+        case .pentaMinor: return "penta minor"
+        case .pentaMajor: return "penta major"
+        case .chromatic: return "chromatic"
+        }
+    }
+
     var intervals: [Int] {
         switch self {
         case .minor: return [0, 2, 3, 5, 7, 8, 10]
@@ -173,7 +188,7 @@ enum PadKind: String, Codable, CaseIterable, Identifiable {
     case melodic
     case drum
     var id: String { rawValue }
-    var title: String { self == .melodic ? "Mélodique" : "Batterie" }
+    var title: String { self == .melodic ? "melodic" : "drum" }
 
     /// Comme sur le PO-33 : pads 1 à 8 mélodiques, 9 à 16 batterie.
     static func defaultFor(pad: Int) -> PadKind {
@@ -181,7 +196,7 @@ enum PadKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-let noteNames = ["Do", "Do#", "Ré", "Ré#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"]
+let noteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 struct PadConfig: Codable, Equatable {
     var sampleFile: String?
@@ -217,6 +232,7 @@ struct PadConfig: Codable, Equatable {
     var slices: [Float] = []   // débuts des slices (0..1), pads batterie
     var reverbBus = 0           // bus qui reçoit l'envoi reverb
     var delayBus = 1            // bus qui reçoit l'envoi delay
+    var nudge: Float = 0        // décalage des pas, fraction de pas -0.5..0.5
     var sliceEnds: [Float] = [] // fin retouchée de chaque slice (0 = jusqu'à la suivante)
     var chopBpm: Float = 0      // tempo trouvé par la découpe calée sur les temps
     // effets d'insert
@@ -287,6 +303,7 @@ struct PadConfig: Codable, Equatable {
         sliceEnds = try c.decodeIfPresent([Float].self, forKey: .sliceEnds) ?? []
         reverbBus = try c.decodeIfPresent(Int.self, forKey: .reverbBus) ?? d.reverbBus
         delayBus = try c.decodeIfPresent(Int.self, forKey: .delayBus) ?? d.delayBus
+        nudge = try c.decodeIfPresent(Float.self, forKey: .nudge) ?? 0
         chopBpm = try c.decodeIfPresent(Float.self, forKey: .chopBpm) ?? 0
         delay = try c.decodeIfPresent(Float.self, forKey: .delay) ?? d.delay
         driveType = try c.decodeIfPresent(Int.self, forKey: .driveType) ?? d.driveType
@@ -316,9 +333,17 @@ struct StepData: Codable {
     var retrig: Int?
 }
 
+/// Intensité d'un effet punch-in enregistrée sur un pas.
+struct FxAmountData: Codable {
+    var pattern: Int
+    var step: Int
+    var fx: Int
+    var value: Float
+}
+
 struct Project: Codable {
     var version = 1
-    var name = "sans titre"
+    var name = "untitled"
     var tempo: Float = 130
     var swing: Float = 0
     var scaleRoot = 0
@@ -336,6 +361,8 @@ struct Project: Codable {
     var chain: [Int] = []
     var trackLengths: [[Int]] = []      // [pattern][pad], vide = 16 partout
     var fxAutomation: [[Int]] = []      // [pattern][pas] masque des effets enregistrés
+    var fxAmounts: [FxAmountData] = []  // intensités enregistrées (filtres, disto, reverb, bitcrush)
+    var fxLevels: [Float] = []          // dernière intensité au doigt de chaque effet, vide = défaut
     var buses: [FxBus] = [FxBus(slot: 0, type: .reverb, name: "rev 1"), FxBus(slot: 1, type: .delay, name: "dly 1")]
 
     init() {}
@@ -366,6 +393,8 @@ struct Project: Codable {
         chain = try c.decodeIfPresent([Int].self, forKey: .chain) ?? []
         trackLengths = (try? c.decodeIfPresent([[Int]].self, forKey: .trackLengths)) ?? []
         fxAutomation = (try? c.decodeIfPresent([[Int]].self, forKey: .fxAutomation)) ?? []
+        fxAmounts = (try? c.decodeIfPresent([FxAmountData].self, forKey: .fxAmounts)) ?? []
+        fxLevels = (try? c.decodeIfPresent([Float].self, forKey: .fxLevels)) ?? []
         if let saved = try? c.decodeIfPresent([FxBus].self, forKey: .buses) {
             buses = saved
         } else {

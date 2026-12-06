@@ -20,8 +20,8 @@ struct SettingsView: View {
         Binding(get: { state.project.transpose }, set: { state.setTranspose($0) })
     }
 
-    private static let delayChoices: [(String, Float)] = [("1/16", 1), ("1/8", 2), ("1/8 pointée", 3),
-                                                           ("1/4", 4), ("1/4 pointée", 6), ("1/2", 8)]
+    private static let delayChoices: [(String, Float)] = [("1/16", 1), ("1/8", 2), ("1/8.", 3),
+                                                           ("1/4", 4), ("1/4.", 6), ("1/2", 8)]
 
     private func global(_ keyPath: WritableKeyPath<Project, Float>) -> Binding<Float> {
         Binding(get: { state.project[keyPath: keyPath] }, set: {
@@ -61,79 +61,79 @@ struct SettingsView: View {
                         Spacer()
                         Stepper("", value: tempo, in: 40...300, step: 1).labelsHidden()
                     }
-                    Stepper(String(format: "Fin ±0,1"), value: tempo, in: 40...300, step: 0.1)
+                    Stepper(String(format: "Fine ±0.1"), value: tempo, in: 40...300, step: 0.1)
                     Slider(value: tempo, in: 60...220, step: 1)
                     ParamSlider(title: "Swing", value: swing, range: 0...0.5) { v in
                         String(format: "%.0f %%", v * 200)
                     }
                 }
 
-                Section("Transpo") {
-                    ParamSlider(title: "Hauteur", value: transpose, range: -12...12, step: 1) { v in
-                        String(format: "%+.0f demi-tons", v)
+                Section("Transpose") {
+                    ParamSlider(title: "Pitch", value: transpose, range: -12...12, step: 1) { v in
+                        String(format: "%+.0f st", v)
                     }
                 }
 
 
-                Section("Apparence") {
-                    Picker("Thème", selection: $state.appearance) {
-                        ForEach(Appearance.allCases) { a in Text(a.rawValue).tag(a) }
+                Section("Appearance") {
+                    Picker("Theme", selection: $state.appearance) {
+                        ForEach(Appearance.allCases) { a in Text(a.title).tag(a) }
                     }
                     Picker("Accent", selection: $state.accent) {
-                        ForEach(Accent.allCases) { a in Text(a.rawValue).tag(a) }
+                        ForEach(Accent.allCases) { a in Text(a.title).tag(a) }
                     }
                 }
 
-                Section("Gamme") {
-                    Picker("Tonique", selection: root) {
+                Section("Scale") {
+                    Picker("Root", selection: root) {
                         ForEach(0..<12, id: \.self) { i in Text(noteNames[i]).tag(i) }
                     }
-                    Picker("Gamme", selection: scale) {
-                        ForEach(ScaleType.allCases) { s in Text(s.rawValue).tag(s) }
+                    Picker("Scale", selection: scale) {
+                        ForEach(ScaleType.allCases) { s in Text(s.title).tag(s) }
                     }
                 }
 
-                Section("Jeu") {
-                    Toggle("Vélocité au doigt", isOn: $state.velocityByPosition)
-                    Toggle("Haptique", isOn: $state.haptics)
-                    Toggle("Métronome", isOn: Binding(get: { state.metronome }, set: { state.setMetronome($0) }))
+                Section("Play") {
+                    Toggle("Velocity by position", isOn: $state.velocityByPosition)
+                    Toggle("Haptics", isOn: $state.haptics)
+                    Toggle("Metronome", isOn: Binding(get: { state.metronome }, set: { state.setMetronome($0) }))
                 }
 
                 Section("Sampling") {
-                    ParamSlider(title: "Seuil silence", value: $state.trimThresholdDb,
+                    ParamSlider(title: "Silence threshold", value: $state.trimThresholdDb,
                                 range: -80...(-20)) { v in String(format: "%.0f dB", v) }
-                    Toggle("Normaliser", isOn: $state.normalizeRecordings)
-                    LabeledContent("Entrée", value: state.audio.inputName)
+                    Toggle("Normalize", isOn: $state.normalizeRecordings)
+                    LabeledContent("Input", value: state.audio.inputName)
                 }
 
                 Section("Audio") {
-                    LabeledContent("Fréquence", value: String(format: "%.0f Hz", state.audio.sampleRate))
+                    LabeledContent("Sample rate", value: String(format: "%.0f Hz", state.audio.sampleRate))
                     LabeledContent("Buffer", value: String(format: "%.1f ms", state.audio.bufferMs))
                     if let error = state.audio.lastError {
                         Text(error).foregroundStyle(.red).font(.caption)
                     }
                 }
 
-                Section("Projet") {
-                    TextField("nom", text: Binding(get: { state.project.name },
+                Section("Project") {
+                    TextField("name", text: Binding(get: { state.project.name },
                                                    set: { state.project.name = $0; state.markDirty() }))
                     Button {
                         state.renameProject(state.project.name)
-                        confirmSaved("enregistré")
+                        confirmSaved("saved")
                     } label: {
                         HStack {
-                            Text("Enregistrer")
+                            Text("Save")
                             Spacer()
                             if let savedNote {
                                 Text("✓ " + savedNote).foregroundStyle(state.accent.color)
                             }
                         }
                     }
-                    Button("Enregistrer sous…") {
+                    Button("Save as…") {
                         saveAsName = state.project.name + " v2"
                         askSaveAs = true
                     }
-                    Button("Mes projets") {
+                    Button("Projects") {
                         dismiss()
                         state.closeProject()
                     }
@@ -143,19 +143,19 @@ struct SettingsView: View {
             .font(Theme.mono(13))
             .scrollContentBackground(.hidden)
             .background(Theme.background)
-            .navigationTitle("réglages")
+            .navigationTitle("settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("OK") { dismiss() }
                 }
             }
-            .alert("Enregistrer sous", isPresented: $askSaveAs) {
-                TextField("nom", text: $saveAsName)
-                Button("Annuler", role: .cancel) {}
+            .alert("Save as", isPresented: $askSaveAs) {
+                TextField("name", text: $saveAsName)
+                Button("Cancel", role: .cancel) {}
                 Button("OK") {
                     state.saveAs(saveAsName)
-                    confirmSaved("copie : " + state.project.name)
+                    confirmSaved("copy: " + state.project.name)
                 }
             }
         }

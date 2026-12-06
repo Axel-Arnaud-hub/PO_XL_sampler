@@ -1,5 +1,8 @@
 # Mode d'emploi, v1
 
+Depuis la v1.19, toute l'interface est en anglais (sounds, play, steps, fx,
+mix, pat, edit, settings…). Ce guide reste en français.
+
 L'écran principal tient en une grille de 16 pads. Le sélecteur du haut choisit
 ce que font les pads, celui du dessous choisit la banque (A à D, soit 64 pads).
 
@@ -9,7 +12,7 @@ ce que font les pads, celui du dessous choisit la banque (A à D, soit 64 pads).
 |---|---|
 | **sons** | choisit et joue un son de la banque (A à D). Avec « sampler » armé, maintenir = enregistrer dedans |
 | **jouer** | joue le son choisi : 16 notes de la gamme (son mélodique) ou ses 16 chops (son batterie) |
-| **pas** | allume ou éteint un pas. Le pas reprend la dernière note ou le dernier chop joué en mode jouer |
+| **pas** | allume ou éteint un pas. Le pas prend la note active : dernière note jouée en mode jouer ou réglée sur un pas tenu |
 | **fx** | active un effet tant que le doigt reste posé |
 | **mix** | mute, ou solo si « solo » est allumé. L'onde du master sur un pas s'affiche au-dessus |
 | **pat** | choisit le pattern, ou construit une chaîne si « chaîne » est allumé |
@@ -39,11 +42,32 @@ Pour le son du PC : exporte un WAV depuis FL Studio, puis AirDrop ou iCloud Driv
 
 ## Éditer un pad
 
-**éditer** ouvre le pad sélectionné : type (mélodique ou batterie), forme
-d'onde (fais glisser le doigt pour déplacer le début ou la fin, les traits
-fins marquent les chops), volume, pan, hauteur, filtre (à gauche passe-bas, à
-droite passe-haut), résonance, attaque, fondu de fin, envoi reverb, lecture
-inversée. Le fichier d'origine n'est jamais modifié.
+**edit** ouvre le pad sélectionné. En haut, toujours visibles : le nom, la
+forme d'onde (glisse pour déplacer le début ou la fin ; les traits fins
+marquent les chops ; pinch pour zoomer, et une fois zoomé, glisse sur la
+bande du dessous pour te déplacer), reverse et play. En dessous, un bouton par section, avec
+un résumé de ses réglages ; touche-le pour l'ouvrir, retouche-le pour le fermer :
+
+- **MAIN** : volume, pan, pitch, **nudge** (décalage du pad dans le
+  séquenceur, de −50 % à +50 % d'un pas : − = en avance, + = en retard) ;
+- **PLAY** : resample / stretch / grain, boucle, tenue ;
+- **CHOP** (pads batterie) : découpe et retouche slice par slice ;
+- **FILTER** : filtre (à gauche passe-bas, à droite passe-haut), résonance ;
+- **ENV** : attaque, fondu de fin ;
+- **VOICES** : polyphonie ;
+- **FX** : saturation, lofi, envois vers les bus, sidechain ;
+- **TOOLS** : type (melodic / drum), normalize, → kick synth, copy, clear pad.
+
+Pads synthé : **SYNTH** remplace PLAY et CHOP. Le fichier d'origine n'est
+jamais modifié.
+
+## Copier-coller un pad
+
+Dans l'éditeur du pad, TOOLS > « copy » ferme l'éditeur et passe en mode collage.
+Choisis « sound » (sample, slices, synthé, effets, envois) ou « sound + steps »
+(remplace aussi la séquence du pad de destination dans les 16 patterns), puis
+touche le pad de destination, dans n'importe quelle banque. « cancel » sort
+sans rien coller. Le mute et le solo de la destination ne changent pas.
 
 ## Effets par pad (onglet « effets » de l'éditeur)
 
@@ -104,6 +128,8 @@ B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
 
 - Tap sur un pas : allumé / éteint. **Appui long** : réglages du pas (note ou
   chop, vélocité, début et fin du sample propres au pas, retrig ×2 à ×8).
+- La note (ou le chop) d'un pas tenu devient la **note active** : les pas
+  allumés ensuite la prennent. Elle s'affiche à côté de la banque (♪ C3, chop 2).
 - Menu `N/M pas ▾` : longueur de la séquence du pad choisi (3 à 64 pas). Chaque
   pad boucle sur sa longueur ; le pattern dure autant que la plus longue.
 
@@ -134,7 +160,7 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
 - La mascotte de la barre du haut est un danseur en pixels (écran façon PO,
   casque et pantalon large). Il danse sur le tempo du séquenceur et change de
   pas toutes les 2 mesures (groove, shuffle, mains en l'air), avec parfois un pas
-  spécial (headbang, robot, saut). Au-dessus de 160 BPM, il passe au hakken.
+  spécial (headbang, robot, saut). Au-dessus de 160 BPM, il passe au hakken, vu de profil.
   Un tap dessus lance un pas spécial. À l'arrêt, il respire tranquillement.
 - Retour haptique au contact d'un pad, plus fort quand tu tapes vers le haut du
   pad (vélocité). Se coupe dans Réglages > Jeu.
@@ -163,6 +189,18 @@ doublage désaccordé, la version low ajoute l'octave du dessous. Octave + et
 Octave − : transposent tout le mix. Stutter 4 et 3 : boucles hachées. Reverse :
 rejoue le dernier temps à l'envers. Filtre LP, Filtre HP, Disto (saturation
 sans repliement), Reverb (envoie tout le mix dans la reverb), Bitcrush.
+
+**Intensité au doigt** (filtre lp, filtre hp, disto, reverb, bitcrush) : tiens le
+pad et glisse vers le haut ou le bas. Une jauge remplit le pad et affiche la
+valeur (0 à 100).
+- filtre lp : vers le haut, il s'ouvre ; vers le bas, il se ferme (60 Hz à 18 kHz) ;
+- filtre hp : vers le haut, il coupe plus de grave (30 Hz à 12 kHz) ;
+- disto : drive de ×1,5 à ×24, volume compensé ;
+- reverb : quantité envoyée dans la reverb ;
+- bitcrush : de 11 bits à 22 kHz jusqu'à 2 bits à 2 kHz.
+L'intensité est gardée pour le prochain appui et sauvée avec le projet. Avec ●
+armé, elle s'enregistre sur chaque pas avec l'effet : un balayage de filtre
+se rejoue à chaque tour.
 
 ## Projets
 

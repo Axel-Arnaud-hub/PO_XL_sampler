@@ -56,9 +56,9 @@ enum SampleError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unreadable: return "Fichier audio illisible"
-        case .empty: return "Fichier audio vide"
-        case .conversion: return "Conversion de fréquence impossible"
+        case .unreadable: return "Unreadable audio file"
+        case .empty: return "Empty audio file"
+        case .conversion: return "Sample rate conversion failed"
         }
     }
 }

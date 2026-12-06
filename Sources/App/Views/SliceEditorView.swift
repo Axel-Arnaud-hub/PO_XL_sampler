@@ -32,18 +32,18 @@ struct SliceEditorView: View {
                     .frame(width: 28)
                 PillButton(title: "›", accent: accent) { select(k + 1) }
                 Spacer()
-                PillButton(title: "écouter", icon: "play.fill", on: true, accent: accent) {
+                PillButton(title: "play", icon: "play.fill", on: true, accent: accent) {
                     state.previewSlice(pad, k)
                 }
             }
             zoom.frame(height: 90)
             HStack(spacing: 6) {
-                nudge("début", isEnd: false)
+                nudge("start", isEnd: false)
                 Spacer()
                 Text(String(format: "%.0f ms", Double(bounds.1 - bounds.0) / Double(max(oneMs, 1e-9))))
                     .font(Theme.mono(11)).foregroundStyle(Theme.dim)
                 Spacer()
-                nudge("fin", isEnd: true)
+                nudge("end", isEnd: true)
             }
         }
         .onAppear {

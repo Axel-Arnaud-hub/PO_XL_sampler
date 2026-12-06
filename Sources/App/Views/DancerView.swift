@@ -47,10 +47,11 @@ final class DancerEngine {
     static let cols = 30, rows = 36
     private static let scale = 0.27, thick = 0.6
 
-    enum Name: CaseIterable { case groove, shuffle, rave, headbang, robot, jump, hakken, idle }
+    enum Name: CaseIterable { case groove, shuffle, rave, headbang, robot, jump, hakken, hakkenSide, idle }
     enum Ease { case smooth, snap, step }
     struct Move { let beats: Double; let ease: Ease; let keys: [[Double]] }
-    // ordre des valeurs d'une pose : t h n aL eL aR eR lL kL lR kR x j
+    // ordre des valeurs d'une pose : t h n aL eL aR eR lL kL lR kR x j [s]
+    // (s = 1 : vue de profil ; absent = 0, de face)
     // (angles en degrés depuis la verticale basse, positif = vers la droite ; n = hochement, j = saut)
     private static let moves: [Name: Move] = [
         .groove: Move(beats: 2, ease: .smooth, keys: [
@@ -92,6 +93,12 @@ final class DancerEngine {
             [0, 4, 0, -30, -80, 30, 80, -8, 10, 8, -10, 0, 7],
             [5, 6, 0, -30, -95, 55, 105, -62, 40, 4, 0, 2, 2],
             [0, -4, 0, -30, -80, 30, 80, -8, 10, 8, -10, 0, 7],
+        ]),
+        .hakkenSide: Move(beats: 1, ease: .smooth, keys: [
+            [8, 4, 0, 30, 125, -40, 95, -10, 14, 58, -8, 0, 3, 1],
+            [5, -4, 0, 0, 110, 0, 110, -2, 16, 6, 16, 0, 8, 1],
+            [8, 4, 0, -40, 95, 30, 125, 58, -8, -10, 14, 0, 3, 1],
+            [5, -4, 0, 0, 110, 0, 110, 6, 16, -2, 16, 0, 8, 1],
         ]),
         .idle: Move(beats: 4, ease: .smooth, keys: [
             [0, -3, 0, -12, -10, 12, 10, -6, 0, 6, 0, 0, 0],
@@ -150,7 +157,11 @@ final class DancerEngine {
         let b = beat.truncatingRemainder(dividingBy: m.beats)
         let p = (b < 0 ? b + m.beats : b) / m.beats * Double(n)
         let i = min(n - 1, Int(p))
-        return lerp(m.keys[i], m.keys[(i + 1) % n], ease(m.ease, p - Double(i)))
+        return lerp(full(m.keys[i]), full(m.keys[(i + 1) % n]), ease(m.ease, p - Double(i)))
+    }
+
+    private static func full(_ k: [Double]) -> [Double] {
+        k.count < 14 ? k + [Double](repeating: 0, count: 14 - k.count) : k
     }
 
     private func choreo(bpm: Double, playing: Bool) -> [Double] {
@@ -158,15 +169,15 @@ final class DancerEngine {
         if !playing {
             want = .idle
         } else if bpm >= DancerView.hakkenTempo {
-            want = move == .jump && beat < nextAt ? .jump : .hakken
+            want = move == .jump && beat < nextAt ? .jump : .hakkenSide
             if force { force = false; want = .jump; nextAt = (beat / 2).rounded(.up) * 2 + 2 }
         } else if force {
             force = false
             want = Self.specials[specialIndex % Self.specials.count]
             specialIndex += 1
             nextAt = (beat / 4).rounded(.up) * 4 + 4
-        } else if move == .idle || move == .hakken || beat >= nextAt {
-            if move == .idle || move == .hakken {
+        } else if move == .idle || move == .hakkenSide || beat >= nextAt {
+            if move == .idle || move == .hakkenSide {
                 want = .groove
             } else if Double.random(in: 0..<1) < 0.2 {
                 want = Self.specials.randomElement()!
@@ -197,6 +208,7 @@ final class DancerEngine {
         var hipL = CGPoint.zero, hipR = CGPoint.zero, kneeL = CGPoint.zero, kneeR = CGPoint.zero
         var footL = CGPoint.zero, footR = CGPoint.zero
         var tilt = 0.0
+        var side = false
     }
 
     private func solve(_ P: [Double]) -> Skeleton {
@@ -210,7 +222,10 @@ final class DancerEngine {
             CGPoint(x: o.x + L * sin(a * r), y: o.y - L * cos(a * r))
         }
         // os : tronc 32, cou 5, tête 11, bras 19 + 17, jambes 22 + 22
-        let hipL0 = CGPoint(x: -5, y: 0), hipR0 = CGPoint(x: 5, y: 0)
+        // de profil (s = 1) : hanches et épaules se resserrent sur l'axe du corps
+        let sw = 1 - P[13]
+        let hipL0 = CGPoint(x: -5 * sw, y: 0), hipR0 = CGPoint(x: 5 * sw, y: 0)
+        let sh = 10 * sw + 1.5 * (1 - sw)
         let kneeL = dn(hipL0, lL, 22), footL = dn(kneeL, lL + kL, 22)
         let kneeR = dn(hipR0, lR, 22), footR = dn(kneeR, lR + kR, 22)
         let oy = -max(footL.y, footR.y) - j, ox = x
@@ -221,20 +236,22 @@ final class DancerEngine {
         s.neck = up(s.chest, t + h * 0.3, 5 - n * 0.4)
         s.head = up(s.neck, t + h, 12 - n * 0.6)
         let perp = t * r
-        s.shL = CGPoint(x: s.chest.x - 10 * cos(perp), y: s.chest.y - 10 * sin(perp) + 3)
-        s.shR = CGPoint(x: s.chest.x + 10 * cos(perp), y: s.chest.y + 10 * sin(perp) + 3)
+        s.shL = CGPoint(x: s.chest.x - sh * cos(perp), y: s.chest.y - sh * sin(perp) + 3)
+        s.shR = CGPoint(x: s.chest.x + sh * cos(perp), y: s.chest.y + sh * sin(perp) + 3)
         s.elL = dn(s.shL, aL, 19); s.haL = dn(s.elL, aL + eL, 17)
         s.elR = dn(s.shR, aR, 19); s.haR = dn(s.elR, aR + eR, 17)
         s.hipL = T(hipL0); s.hipR = T(hipR0)
         s.kneeL = T(kneeL); s.kneeR = T(kneeR)
         s.footL = T(footL); s.footR = T(footR)
         s.tilt = t + h
+        s.side = P[13] > 0.5
         return s
     }
 
     // MARK: trame 1-bit
 
     private static let headSprite = ["..#####..", ".#.....#.", "#.#####.#", "###.#.###", "#.#####.#", "..#####..", "...###..."]
+    private static let headSide = ["..#####..", ".#.....#.", "#.##.###.", "#.##.#.##", "#.##.####", ".#.#####.", "..#####.."]
 
     private func rasterize(_ S: Skeleton) -> [UInt8] {
         let cols = Self.cols, rows = Self.rows, sc = Self.scale
@@ -260,7 +277,8 @@ final class DancerEngine {
             }
         }
         // pantalon large : jambes épaisses qui s'évasent jusqu'à la cheville
-        for (hip, knee, foot, d) in [(S.hipL, S.kneeL, S.footL, -1.1), (S.hipR, S.kneeR, S.footR, 1.1)] {
+        let off = S.side ? 0.0 : 1.1
+        for (hip, knee, foot, d) in [(S.hipL, S.kneeL, S.footL, -off), (S.hipR, S.kneeR, S.footR, off)] {
             capsule(P(hip, dx: d), P(knee, dx: d), 1.3, 1.6)
             capsule(P(knee, dx: d), P(foot, dx: d), 1.6, 2.3)
         }
@@ -274,7 +292,7 @@ final class DancerEngine {
         // tête : sprite fixe (casque + yeux), décalée selon l'inclinaison
         let hp = P(S.head)
         let hx = Int((hp.0 - 4.5 + S.tilt * 0.04).rounded()), hy = Int((hp.1 - 3.5).rounded())
-        for (yy, row) in Self.headSprite.enumerated() {
+        for (yy, row) in (S.side ? Self.headSide : Self.headSprite).enumerated() {
             for (xx, ch) in row.enumerated() {
                 let X = hx + xx, Y = hy + yy
                 guard X >= 0, X < cols, Y >= 0, Y < rows else { continue }

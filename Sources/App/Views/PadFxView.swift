@@ -31,7 +31,7 @@ struct PadFxView: View {
             sidechainSection
             HStack {
                 Spacer()
-                PillButton(title: "copier → banque", icon: "doc.on.doc", accent: accent) {
+                PillButton(title: "copy → bank", icon: "doc.on.doc", accent: accent) {
                     state.copyFxToBank(from: pad)
                 }
             }
@@ -71,8 +71,8 @@ struct PadFxView: View {
                 ParamSlider(title: "drive", value: bind(\.drive), range: 0...1) { v in
                     String(format: "%.0f %%", v * 100)
                 }
-                ParamSlider(title: "tonalité", value: bind(\.driveTone), range: 0...1) { v in
-                    v > 0.995 ? "ouverte" : String(format: "%.0f Hz", 600 * powf(35, v))
+                ParamSlider(title: "tone", value: bind(\.driveTone), range: 0...1) { v in
+                    v > 0.995 ? "open" : String(format: "%.0f Hz", 600 * powf(35, v))
                 }
                 ParamSlider(title: "mix", value: bind(\.driveMix), range: 0...1) { v in
                     String(format: "%.0f %%", v * 100)
@@ -89,7 +89,7 @@ struct PadFxView: View {
             ParamSlider(title: "bits", value: bind(\.lofiBits), range: 3...24, step: 1) { v in
                 v >= 23.5 ? "off" : String(format: "%.0f bits", v)
             }
-            ParamSlider(title: "fréquence", value: lofiRate, range: 0...1) { _ in
+            ParamSlider(title: "rate", value: lofiRate, range: 0...1) { _ in
                 cfg.lofiRate >= 47_900 ? "off" : String(format: "%.0f Hz", cfg.lofiRate)
             }
         }
@@ -110,7 +110,7 @@ struct PadFxView: View {
 
     private var sendsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            header("envois", on: cfg.reverb > 0 || cfg.delay > 0)
+            header("sends", on: cfg.reverb > 0 || cfg.delay > 0)
             sendRow(reverb: true)
             sendRow(reverb: false)
         }
@@ -142,11 +142,11 @@ struct PadFxView: View {
 
     // MARK: sidechain
 
-    private static let lengths: [(String, Float)] = [("1/4 pas", 0.25), ("1/2 pas", 0.5), ("1 pas", 1),
-                                                       ("2 pas", 2), ("1 temps", 4), ("2 temps", 8)]
-    private static let maskPresets: [(String, Int)] = [("noires", 0x1111), ("croches", 0x5555),
-                                                         ("contretemps", 0x4444), ("1 et 3", 0x0101),
-                                                         ("tous", 0xFFFF)]
+    private static let lengths: [(String, Float)] = [("1/4 st", 0.25), ("1/2 st", 0.5), ("1 st", 1),
+                                                       ("2 st", 2), ("1 beat", 4), ("2 beats", 8)]
+    private static let maskPresets: [(String, Int)] = [("1/4", 0x1111), ("1/8", 0x5555),
+                                                         ("offbeat", 0x4444), ("1 & 3", 0x0101),
+                                                         ("all", 0xFFFF)]
 
     private var sidechainSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -154,15 +154,15 @@ struct PadFxView: View {
             SidechainCurveView(values: state.sidechainCurve(depth: max(cfg.scDepth, 0.0001), curve: cfg.scCurve),
                                accent: accent)
                 .frame(height: 56)
-            ParamSlider(title: "profondeur", value: bind(\.scDepth), range: 0...1) { v in
+            ParamSlider(title: "depth", value: bind(\.scDepth), range: 0...1) { v in
                 v < 0.001 ? "off" : String(format: "%.0f %%", v * 100)
             }
-            ParamSlider(title: "courbe  (← remonte vite · creux long →)", value: bind(\.scCurve), range: 0...1) { v in
+            ParamSlider(title: "curve", value: bind(\.scCurve), range: 0...1) { v in
                 String(format: "%.0f %%", v * 100)
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    Text("durée").font(Theme.mono(10)).foregroundStyle(Theme.dim)
+                    Text("length").font(Theme.mono(10)).foregroundStyle(Theme.dim)
                     ForEach(Self.lengths.indices, id: \.self) { idx in
                         let item = Self.lengths[idx]
                         PillButton(title: item.0, on: abs(cfg.scLength - item.1) < 0.01, accent: accent) {
@@ -171,7 +171,7 @@ struct PadFxView: View {
                     }
                 }
             }
-            Text("pas déclencheurs").font(Theme.mono(10)).foregroundStyle(Theme.dim)
+            Text("trigger steps").font(Theme.mono(10)).foregroundStyle(Theme.dim)
             HStack(spacing: 3) {
                 ForEach(0..<16, id: \.self) { i in
                     let on = cfg.scMask & (1 << i) != 0

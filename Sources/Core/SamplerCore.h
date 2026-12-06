@@ -64,6 +64,7 @@ enum {
                        // (séquenceur : SC_P_SYNC en grain, sinon 16 pas), sinon N pas
     SC_P_REVERB_BUS,   // bus qui reçoit l'envoi reverb (0..SC_NUM_BUSES-1)
     SC_P_DELAY_BUS,    // bus qui reçoit l'envoi delay
+    SC_P_NUDGE,        // décalage des pas du séquenceur, en fraction de pas -0.5..0.5 (− = en avance)
     SC_P_COUNT
 };
 
@@ -216,6 +217,14 @@ void sc_clear_fx_automation(SamplerCore *core, int pattern);
 int sc_get_fx_automation(SamplerCore *core, int pattern, int step);
 void sc_set_fx_automation(SamplerCore *core, int pattern, int step, int mask);
 void sc_set_fx(SamplerCore *core, int fx, int on);
+// Intensité d'un effet punch-in (0..1, position du doigt sur le pad tenu). Concerne filtre lp
+// (coupure), filtre hp (coupure), disto (drive), reverb (envoi) et bitcrush (bits + échantillonnage).
+// Avec ● armé, l'intensité s'enregistre sur les pas avec l'effet.
+void sc_set_fx_amount(SamplerCore *core, int fx, float amount);
+float sc_fx_default_amount(int fx);
+// Intensité enregistrée sur un pas (-1 = aucune, valeur par défaut).
+float sc_get_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx);
+void sc_set_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx, float amount);
 
 // --- Audio ----------------------------------------------------------------
 // Remplit deux buffers float. Thread audio uniquement.

@@ -14,7 +14,7 @@ struct HomeView: View {
 
     private static let dateFormat: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "fr_FR")
+        f.locale = Locale(identifier: "en_GB")
         f.dateFormat = "dd/MM HH:mm"
         return f
     }()
@@ -35,7 +35,7 @@ struct HomeView: View {
             if let last = projects.first(where: { $0.id == state.lastProjectID }) ?? projects.first {
                 Button { state.openProject(last.id) } label: {
                     HStack {
-                        Text("> reprendre").font(Theme.mono(13, .heavy))
+                        Text("> resume").font(Theme.mono(13, .heavy))
                         Spacer()
                         Text(last.name).font(Theme.mono(13)).lineLimit(1)
                     }
@@ -52,7 +52,7 @@ struct HomeView: View {
                 newName = ""
                 askNew = true
             } label: {
-                Text("+ nouveau projet")
+                Text("+ new project")
                     .font(Theme.mono(13, .bold))
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .foregroundStyle(Theme.text)
@@ -61,7 +61,7 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
 
-            Text("projets · \(projects.count)").font(Theme.mono(11)).foregroundStyle(Theme.dim)
+            Text("projects · \(projects.count)").font(Theme.mono(11)).foregroundStyle(Theme.dim)
 
             ScrollView {
                 VStack(spacing: 0) {
@@ -75,23 +75,23 @@ struct HomeView: View {
         .padding(14)
         .background(Theme.background.ignoresSafeArea())
         .onAppear { projects = state.listProjects() }
-        .alert("nouveau projet", isPresented: $askNew) {
-            TextField("nom", text: $newName)
-            Button("Annuler", role: .cancel) {}
-            Button("Créer") { state.createProject(name: newName) }
+        .alert("new project", isPresented: $askNew) {
+            TextField("name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") { state.createProject(name: newName) }
         }
-        .alert("renommer", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("nom", text: $renameText)
-            Button("Annuler", role: .cancel) {}
+        .alert("rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("name", text: $renameText)
+            Button("Cancel", role: .cancel) {}
             Button("OK") {
                 if let p = renaming { state.renameProject(id: p.id, to: renameText) }
                 projects = state.listProjects()
             }
         }
-        .confirmationDialog("supprimer \(deleting?.name ?? "") ?",
+        .confirmationDialog("delete \(deleting?.name ?? "")?",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
-            Button("Supprimer", role: .destructive) {
+            Button("Delete", role: .destructive) {
                 if let p = deleting { state.deleteProject(id: p.id) }
                 projects = state.listProjects()
             }
@@ -113,16 +113,16 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Renommer") {
+            Button("Rename") {
                 renameText = p.name
                 renaming = p
             }
-            Button("Dupliquer") {
+            Button("Duplicate") {
                 state.duplicateProject(id: p.id)
                 projects = state.listProjects()
             }
             if p.id != state.projectID {
-                Button("Supprimer", role: .destructive) { deleting = p }
+                Button("Delete", role: .destructive) { deleting = p }
             }
         }
     }

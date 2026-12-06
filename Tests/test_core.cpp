@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "Buses.hpp"
 #include "SamplerCore.h"
 #include <cstdio>
@@ -387,6 +388,64 @@ int main(){
     float revStart=env(200,1500), revEnd=env(8000,9400); sc_set_fx(b,SC_FX_REVERSE,0);
     char m[128]; snprintf(m,128,"reverse : normal %.2f→%.2f, avec l'effet %.2f→%.2f",fwdStart,fwdEnd,revStart,revEnd);
     CHECK(fwdStart<fwdEnd && revStart>revEnd*2,m);
+    sc_destroy(b); }
+  // intensité des fx punch-in : filtre ouvert / fermé au doigt, bitcrush, enregistrement par pas
+  { auto*b=sc_create(48000); const int n=96000; std::vector<float> L(n),R(n); std::mt19937 rg(7);
+    std::uniform_real_distribution<float> u(-0.5f,0.5f); for(int i=0;i<n;i++) L[i]=R[i]=u(rg);
+    sc_load_sample(b,0,L.data(),R.data(),n); sc_set_pad_sample(b,0,0); sc_set_pad_param(b,0,SC_P_ATTACK,0);
+    std::vector<float> oL(4800),oR(4800);
+    auto bright=[&](){ double d=0,e=0; for(int i=1;i<4800;i++){ d+=(oL[i]-oL[i-1])*(oL[i]-oL[i-1]); e+=oL[i]*oL[i]; } return std::sqrt(d/(e+1e-12)); };
+    auto block=[&](){ for(int k=0;k<4;k++) for(int p=0;p<4800;p+=256) sc_render(b,&oL[p],&oR[p],std::min(256,4800-p)); };
+    sc_trigger(b,0,1,0,-1); sc_set_fx(b,SC_FX_LOWPASS,1);
+    sc_set_fx_amount(b,SC_FX_LOWPASS,0.1f); block(); double closed=bright();
+    sc_set_fx_amount(b,SC_FX_LOWPASS,0.95f); block(); double open=bright();
+    sc_set_fx(b,SC_FX_LOWPASS,0); char m[128];
+    snprintf(m,128,"filtre lp au doigt : fermé %.3f, ouvert %.3f",closed,open); CHECK(open>closed*5,m);
+    // bitcrush : à fond, l'échantillonnage tombe vers 2 kHz → le signal est tenu plus longtemps (moins de HF)
+    sc_set_fx(b,SC_FX_BITCRUSH,1); sc_set_fx_amount(b,SC_FX_BITCRUSH,0.0f); block(); double crushLow=bright();
+    sc_set_fx_amount(b,SC_FX_BITCRUSH,1.0f); block(); double crushHigh=bright();
+    sc_set_fx(b,SC_FX_BITCRUSH,0);
+    snprintf(m,128,"bitcrush au doigt : minimum %.3f, à fond %.3f",crushLow,crushHigh); CHECK(crushHigh<crushLow*0.6,m);
+    // enregistrement : lp tenu à 0,2 avec ● armé, puis rejoué avec cette intensité
+    sc_set_tempo(b,120); sc_set_pattern_length(b,0,8); sc_set_recording(b,1); sc_set_playing(b,1);
+    sc_set_fx(b,SC_FX_LOWPASS,1); sc_set_fx_amount(b,SC_FX_LOWPASS,0.2f);
+    for(int k=0;k<40;k++) sc_render(b,oL.data(),oR.data(),256);
+    sc_set_fx(b,SC_FX_LOWPASS,0); sc_set_recording(b,0); sc_set_fx_amount(b,SC_FX_LOWPASS,0.9f);
+    float got=-1; for(int st=0;st<8;st++){ float a=sc_get_fx_auto_amount(b,0,st,SC_FX_LOWPASS); if(a>=0){ got=a; break; } }
+    snprintf(m,128,"intensité enregistrée sur le pas : %.2f",got); CHECK(fabsf(got-0.2f)<0.01f,m);
+    sc_copy_pattern(b,0,1); CHECK(fabsf(sc_get_fx_auto_amount(b,1,0,SC_FX_LOWPASS)-sc_get_fx_auto_amount(b,0,0,SC_FX_LOWPASS))<1e-6f,"copie de pattern avec intensités");
+    sc_clear_fx_automation(b,1); CHECK(sc_get_fx_auto_amount(b,1,0,SC_FX_LOWPASS)<0,"effacement des intensités");
+    sc_destroy(b); }
+  // nudge : un pad décalé de ±25 % d'un pas joue en avance / en retard (avec et sans swing)
+  for(float sw : {0.0f, 0.3f}) for(float nd : {-0.25f, 0.25f}) {
+    auto*b=sc_create(48000); const int n=2400; std::vector<float> L(n,0.8f),R(n,0.8f);
+    sc_load_sample(b,0,L.data(),R.data(),n); sc_set_pad_sample(b,0,0); sc_set_pad_param(b,0,SC_P_ATTACK,0);
+    sc_set_pad_sample(b,1,0); sc_set_pad_param(b,1,SC_P_ATTACK,0); sc_set_pad_param(b,1,SC_P_NUDGE,nd);
+    sc_set_tempo(b,120); sc_set_swing(b,sw); sc_set_pattern_length(b,0,4);
+    sc_set_step(b,0,0,1,1,0); sc_set_step(b,0,1,1,1,0);   // pas 2 (impair : touché par le swing)
+    sc_set_step(b,0,0,2,1,0); sc_set_step(b,0,1,2,1,0);   // pas 3
+    sc_set_pad_param(b,0,SC_P_PAN,-1); sc_set_pad_param(b,1,SC_P_PAN,1);
+    sc_set_playing(b,1); const int total=48000; std::vector<float> oL(total),oR(total);
+    for(int p=0;p<total;p+=256) sc_render(b,&oL[p],&oR[p],std::min(256,total-p));
+    auto onsets=[&](std::vector<float>&o){ std::vector<int> r; bool on=false; for(int i=0;i<total;i++){ bool a=fabsf(o[i])>0.05f; if(a&&!on) r.push_back(i); on=a; if(!a){ /* fin */ } } return r; };
+    auto a=onsets(oL), c=onsets(oR); double sps=48000*60.0/120/4; char m[160];
+    bool ok=a.size()>=2 && c.size()>=2;
+    double d1= ok? (c[0]-a[0])/sps : 99, d2= ok? (c[1]-a[1])/sps : 99;
+    snprintf(m,160,"nudge %+.2f, swing %.1f : écarts %.2f et %.2f pas",nd,sw,d1,d2);
+    CHECK(ok && fabs(d1-nd)<0.03 && fabs(d2-nd)<0.03, m);
+    sc_destroy(b); }
+  { // nudge − sur le pas 1 : au tour suivant, il part avant la fin du pattern
+    auto*b=sc_create(48000); const int n=2400; std::vector<float> L(n,0.8f),R(n,0.8f);
+    sc_load_sample(b,0,L.data(),R.data(),n); for(int p=0;p<2;p++){ sc_set_pad_sample(b,p,0); sc_set_pad_param(b,p,SC_P_ATTACK,0); sc_set_step(b,0,p,0,1,0);}
+    sc_set_pad_param(b,1,SC_P_NUDGE,-0.4f); sc_set_pad_param(b,0,SC_P_PAN,-1); sc_set_pad_param(b,1,SC_P_PAN,1);
+    sc_set_tempo(b,120); sc_set_pattern_length(b,0,4); sc_set_playing(b,1);
+    const int total=48000; std::vector<float> oL(total),oR(total);
+    for(int p=0;p<total;p+=256) sc_render(b,&oL[p],&oR[p],std::min(256,total-p));
+    auto onsets=[&](std::vector<float>&o){ std::vector<int> r; bool on=false; for(int i=0;i<total;i++){ bool a=fabsf(o[i])>0.05f; if(a&&!on) r.push_back(i); on=a; } return r; };
+    auto a=onsets(oL), c=onsets(oR); double sps=6000; char m[128];
+    auto after=[&](std::vector<int>&v){ for(int x:v) if(x>12000) return x; return -1; };
+    double d=(after(c)-after(a))/sps;
+snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4)<0.03,m);
     sc_destroy(b); }
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

@@ -4,6 +4,7 @@ import SwiftUI
 struct KickSynthView: View {
     @EnvironmentObject private var state: AppState
     let pad: Int
+    var showHeader = true
 
     private var accent: Color { state.accent.color }
     private var kick: KickParams { state.project.pads[pad].kick ?? KickParams() }
@@ -22,9 +23,10 @@ struct KickSynthView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if showHeader {
             HStack(alignment: .firstTextBaseline) {
                 Text("kick").font(Theme.mono(22, .bold)).foregroundStyle(accent)
-                Text(kick.preset.isEmpty ? "perso" : kick.preset).font(Theme.mono(13)).foregroundStyle(Theme.dim)
+                Text(kick.preset.isEmpty ? "custom" : kick.preset).font(Theme.mono(13)).foregroundStyle(Theme.dim)
                 Spacer()
                 Text("\(kick.noteName) · \(String(format: "%.0f Hz", kick.tune))")
                     .font(Theme.mono(13, .semibold)).foregroundStyle(Theme.text)
@@ -33,6 +35,7 @@ struct KickSynthView: View {
             KickWaveView(peaks: state.peaks(for: pad), accent: accent)
                 .frame(height: 130)
                 .onTapGesture { state.preview(pad) }
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -45,28 +48,29 @@ struct KickSynthView: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                PillButton(title: "écouter", icon: "play.fill", on: true, accent: accent) { state.preview(pad) }
-                Text("touche l'onde pour écouter").font(Theme.mono(10)).foregroundStyle(Theme.dim)
+            if showHeader {
+                HStack(spacing: 6) {
+                    PillButton(title: "play", icon: "play.fill", on: true, accent: accent) { state.preview(pad) }
+                }
             }
 
-            group("corps") {
-                ParamSlider(title: "accord", value: bind(\.tune), range: 30...90) { v in
+            group("body") {
+                ParamSlider(title: "tune", value: bind(\.tune), range: 30...90) { v in
                     String(format: "%.0f Hz", v)
                 }
                 ParamSlider(title: "punch", value: bind(\.punch), range: 0...60, step: 1) { v in
                     String(format: "%.0f st", v)
                 }
-                ParamSlider(title: "chute", value: bind(\.pitchDecay), range: 5...200) { v in
+                ParamSlider(title: "pitch decay", value: bind(\.pitchDecay), range: 5...200) { v in
                     String(format: "%.0f ms", v)
                 }
-                ParamSlider(title: "longueur", value: bind(\.length), range: 100...1500) { v in
+                ParamSlider(title: "length", value: bind(\.length), range: 100...1500) { v in
                     String(format: "%.0f ms", v)
                 }
-                ParamSlider(title: "courbe", value: bind(\.curve), range: 0...1) { v in
+                ParamSlider(title: "curve", value: bind(\.curve), range: 0...1) { v in
                     String(format: "%.0f %%", v * 100)
                 }
-                ParamSlider(title: "queue", value: bind(\.tail), range: 0...1) { v in
+                ParamSlider(title: "tail", value: bind(\.tail), range: 0...1) { v in
                     String(format: "%.0f %%", v * 100)
                 }
                 ParamSlider(title: "click", value: bind(\.click), range: 0...1) { v in
@@ -88,8 +92,8 @@ struct KickSynthView: View {
                 ParamSlider(title: "drive", value: bind(\.drive), range: 0...1) { v in
                     String(format: "%.0f %%", v * 100)
                 }
-                ParamSlider(title: "tonalité", value: bind(\.tone), range: 0...1) { v in
-                    v > 0.995 ? "ouverte" : String(format: "%.0f Hz", 300 * powf(70, v))
+                ParamSlider(title: "tone", value: bind(\.tone), range: 0...1) { v in
+                    v > 0.995 ? "open" : String(format: "%.0f Hz", 300 * powf(70, v))
                 }
             }
         }

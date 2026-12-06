@@ -2,9 +2,9 @@ import Foundation
 import SwiftUI
 
 enum PadMode: String, CaseIterable, Identifiable {
-    case sounds = "sons"
-    case play = "jouer"
-    case steps = "pas"
+    case sounds = "sounds"
+    case play = "play"
+    case steps = "steps"
     case fx = "fx"
     case mix = "mix"
     case patterns = "pat"
@@ -24,8 +24,8 @@ enum PadMode: String, CaseIterable, Identifiable {
 
 let fxNames = ["loop 16", "loop 12", "loop short", "loop shorter",
                "unison", "unison low", "octave +", "octave −",
-               "stutter 4", "stutter 3", "reverse", "filtre lp",
-               "filtre hp", "disto", "reverb", "bitcrush"]
+               "stutter 4", "stutter 3", "reverse", "filter lp",
+               "filter hp", "disto", "reverb", "bitcrush"]
 
 let bankNames = ["A", "B", "C", "D"]
 
@@ -77,6 +77,10 @@ final class AppState: ObservableObject {
     @Published var samplingArmed = false
     /// Resample en cours : on choisit la source puis la destination.
     @Published var resampleStage: ResampleStage? = nil
+    /// Copier-coller de pad : pad source en attente de sa destination.
+    @Published var copySource: Int? = nil
+    /// Coller aussi les pas du pad (tous les patterns).
+    @Published var copyWithSteps = false
     @Published var resampleSource: ResampleSource = .piste
     @Published var recordingPad: Int?
     @Published var stepsVersion = 0
@@ -182,7 +186,7 @@ final class AppState: ObservableObject {
 
     func setMode(_ newMode: PadMode) {
         if mode == .fx { releaseAllFx() }
-        if newMode != .sounds { resampleStage = nil }
+        if newMode != .sounds { resampleStage = nil; copySource = nil }
         mode = newMode
     }
 
@@ -191,6 +195,10 @@ final class AppState: ObservableObject {
     }
 
     func padDown(_ index: Int, velocity: Float) {
+        if let src = copySource {
+            pastePad(from: src, to: padIndex(index))
+            return
+        }
         if resampleStage != nil {
             resamplePad(padIndex(index))
             return
@@ -259,6 +267,29 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Intensité des fx punch-in (glisser sur le pad tenu)
+
+    /// Effets dont l'intensité se règle au doigt : filtre lp, filtre hp, disto, reverb, bitcrush.
+    static let fxWithAmount: Set<Int> = [11, 12, 13, 14, 15]
+
+    /// Dernière intensité de chaque effet (0…1), mise à jour au relâché du doigt.
+    @Published private(set) var fxLevels: [Float] = (0..<16).map { sc_fx_default_amount(Int32($0)) }
+    /// Valeur pendant le glisser (non publiée : la jauge est dessinée par la grille).
+    private var liveFxLevels: [Float] = (0..<16).map { sc_fx_default_amount(Int32($0)) }
+
+    func fxLevel(_ fx: Int) -> Float { liveFxLevels[fx] }
+
+    func setFxLevel(_ fx: Int, _ value: Float, commit: Bool) {
+        guard AppState.fxWithAmount.contains(fx) else { return }
+        let v = min(1, max(0, value))
+        liveFxLevels[fx] = v
+        sc_set_fx_amount(core, Int32(fx), v)
+        if commit, fxLevels[fx] != v {
+            fxLevels[fx] = v
+            markDirty()
+        }
+    }
+
     func releaseAllFx() {
         for fx in 0..<16 { sc_set_fx(core, Int32(fx), 0) }
     }
@@ -269,7 +300,7 @@ final class AppState: ObservableObject {
     }
 
     func noteLabel(_ semis: Int) -> String {
-        "\(noteNames[((semis % 12) + 12) % 12].lowercased())\(Int(floor(Double(semis) / 12)) + 3)"
+        "\(noteNames[((semis % 12) + 12) % 12])\(Int(floor(Double(semis) / 12)) + 3)"
     }
 
     func preview(_ pad: Int) {
@@ -322,7 +353,7 @@ final class AppState: ObservableObject {
             (.grainSize, c.grainSize), (.grainDensity, c.grainDensity), (.grainSpray, c.grainSpray),
             (.grainScan, c.grainScan), (.grainSpread, c.grainSpread),
             (.loop, c.loop ? 1 : 0), (.loopStart, c.loopStart), (.loopEnd, c.loopEnd), (.holdSteps, c.holdSteps),
-            (.reverbBus, Float(c.reverbBus)), (.delayBus, Float(c.delayBus)),
+            (.reverbBus, Float(c.reverbBus)), (.delayBus, Float(c.delayBus)), (.nudge, c.nudge),
         ]
         for (param, value) in values { sc_set_pad_param(core, Int32(pad), param.rawValue, value) }
         markDirty()
@@ -449,11 +480,11 @@ final class AppState: ObservableObject {
     func addBus(_ type: BusType) {
         let used = Set(project.buses.map { $0.slot })
         guard let slot = (0..<FxBus.maxBuses).first(where: { !used.contains($0) }) else {
-            message = "8 bus au plus"
+            message = "8 buses max"
             return
         }
         if type == .convo && project.buses.filter({ $0.type == .convo }).count >= 2 {
-            message = "2 convolutions au plus"
+            message = "2 convolutions max"
             return
         }
         let n = project.buses.filter { $0.type == type }.count + 1
@@ -509,7 +540,7 @@ final class AppState: ObservableObject {
                 $0.irName = url.deletingPathExtension().lastPathComponent.lowercased()
                 $0.irLength = 1
             }
-            message = String(format: "réponse importée · %.1f s", Double(data.frames) / audio.sampleRate)
+            message = String(format: "IR imported · %.1f s", Double(data.frames) / audio.sampleRate)
         } catch {
             message = "\(url.lastPathComponent) : \(error.localizedDescription)"
         }
@@ -544,7 +575,7 @@ final class AppState: ObservableObject {
             project.pads[p].scMask = src.scMask
             applyParams(p)
         }
-        message = "effets copiés sur la banque \(bankNames[pad / Layout.padsPerBank])"
+        message = "fx copied to bank \(bankNames[pad / Layout.padsPerBank])"
     }
 
     func sidechainCurve(depth: Float, curve: Float, points: Int = 64) -> [Float] {
@@ -604,7 +635,7 @@ final class AppState: ObservableObject {
 
     func clearFxAutomation() {
         sc_clear_fx_automation(core, Int32(pattern))
-        message = "effets du pattern effacés"
+        message = "pattern fx cleared"
         markDirty()
     }
 
@@ -658,7 +689,8 @@ final class AppState: ObservableObject {
         Int(sc_get_step_semitones(core, Int32(pattern), Int32(pad), Int32(step)))
     }
 
-    /// Allume un pas avec la dernière note ou slice jouée en mode Jouer.
+    /// Allume un pas avec la note active : dernière note jouée en mode Jouer,
+    /// ou dernière note réglée sur un pas tenu en mode Pas.
     func toggleStep(_ step: Int) {
         guard step < trackLength else { return }
         let on = stepVelocity(pad: selectedPad, step: step) > 0
@@ -704,6 +736,9 @@ final class AppState: ObservableObject {
             sc_set_step(core, Int32(pattern), Int32(selectedPad), Int32(step), 1, Float(lastVariation[selectedPad]))
             stepsVersion &+= 1
             markDirty()
+        } else {
+            // pas déjà allumé : sa note devient la note active des prochains pas
+            lastVariation[selectedPad] = stepNote(pad: selectedPad, step: step)
         }
         editingStep = StepRef(pattern: pattern, pad: selectedPad, step: step)
     }
@@ -719,6 +754,8 @@ final class AppState: ObservableObject {
         let (p, pad, s) = (Int32(r.pattern), Int32(r.pad), Int32(r.step))
         sc_set_step(core, p, pad, s, velocity, Float(note))
         sc_set_step_detail(core, p, pad, s, start, end, Int32(retrig))
+        // la note (ou le chop) choisie sur un pas tenu devient la note active du pad
+        lastVariation[r.pad] = note
         stepsVersion &+= 1
         markDirty()
     }
@@ -745,7 +782,7 @@ final class AppState: ObservableObject {
 
     func copyPattern(to target: Int) {
         sc_copy_pattern(core, Int32(pattern), Int32(target))
-        message = "pattern \(pattern + 1) copié vers \(target + 1)"
+        message = "pattern \(pattern + 1) copied to \(target + 1)"
         markDirty()
     }
 
@@ -753,6 +790,66 @@ final class AppState: ObservableObject {
         let len = Int(sc_get_track_length(core, Int32(pattern), Int32(pad)))
         for s in 0..<len where stepVelocity(pad: pad, step: s) > 0 { return true }
         return false
+    }
+
+    // MARK: - Copier-coller de pad
+
+    /// « copier » dans l'éditeur du pad : on attend qu'un pad de destination soit touché.
+    func beginCopy(from pad: Int) {
+        resampleStage = nil
+        samplingArmed = false
+        setMode(.sounds)
+        copySource = pad
+    }
+
+    func cancelCopy() {
+        copySource = nil
+    }
+
+    /// Copie le son et tous les réglages du pad (sample, slices, synthé, fx, envois),
+    /// et ses pas si « son + pas » est choisi. Mute et solo de la destination restent.
+    func pastePad(from src: Int, to dest: Int) {
+        copySource = nil
+        guard src != dest else {
+            message = "same pad"
+            return
+        }
+        let old = project.pads[dest]
+        var cfg = project.pads[src]
+        cfg.muted = old.muted
+        cfg.soloed = old.soloed
+        project.pads[dest] = cfg
+        if cfg.kick != nil {
+            // rendu propre au pad : modifier l'un ne doit pas changer l'autre
+            project.pads[dest].sampleFile = "kick-" + UUID().uuidString
+            renderKick(pad: dest)
+        } else {
+            apply(dest)
+        }
+        if cfg.bass != nil { bassPeaks[dest] = bassPeaks[src] ?? cfg.bass?.previewPeaks(sampleRate: audio.sampleRate) }
+        if copyWithSteps { copySteps(from: src, to: dest) }
+        releaseUnusedSamples()
+        selectedPad = dest
+        stepsVersion &+= 1
+        markDirty()
+        message = "\(padLabel(src).lowercased()) → \(padLabel(dest).lowercased())" + (copyWithSteps ? " · sound + steps" : " · sound")
+    }
+
+    /// Remplace la séquence du pad de destination par celle de la source, dans les 16 patterns.
+    private func copySteps(from src: Int, to dest: Int) {
+        let (sp, dp) = (Int32(src), Int32(dest))
+        for p in 0..<Layout.patterns {
+            let pt = Int32(p)
+            let len = sc_get_track_length(core, pt, sp)
+            sc_set_track_length(core, pt, dp, len == sc_get_pattern_length(core, pt) ? 0 : len)
+            for st in 0..<Layout.maxSteps {
+                let s = Int32(st)
+                let v = sc_get_step_velocity(core, pt, sp, s)
+                sc_set_step(core, pt, dp, s, v, v > 0 ? sc_get_step_semitones(core, pt, sp, s) : 0)
+                sc_set_step_detail(core, pt, dp, s, sc_get_step_start(core, pt, sp, s),
+                                   sc_get_step_end(core, pt, sp, s), sc_get_step_retrigger(core, pt, sp, s))
+            }
+        }
     }
 
     // MARK: - Resample
@@ -765,6 +862,7 @@ final class AppState: ObservableObject {
     enum ResampleSource: String, CaseIterable, Identifiable {
         case son, piste, pattern
         var id: String { rawValue }
+        var title: String { self == .son ? "sound" : (self == .piste ? "track" : "pattern") }
     }
 
     /// Appui long sur « sampler » : on passe en resample.
@@ -791,7 +889,7 @@ final class AppState: ObservableObject {
         switch resampleStage {
         case .source:
             guard project.pads[pad].hasContent else {
-                message = "pad vide"
+                message = "empty pad"
                 return
             }
             selectedPad = pad
@@ -811,7 +909,7 @@ final class AppState: ObservableObject {
         var right = [Float](repeating: 0, count: maxFrames)
         let n = Int(sc_bounce(core, Int32(src), sourceCode, Int32(pattern), &left, &right, Int32(maxFrames)))
         guard n > 1000 else {
-            message = resampleSource == .son ? "rien à resampler" : "piste vide"
+            message = resampleSource == .son ? "nothing to resample" : "empty track"
             return
         }
         left.removeSubrange(n...)
@@ -819,14 +917,14 @@ final class AppState: ObservableObject {
         var peak: Float = 0
         for i in 0..<n { peak = max(peak, abs(left[i]), abs(right[i])) }
         guard peak > 0.0005 else {
-            message = "silence : rien à resampler"
+            message = "silence: nothing to resample"
             return
         }
         let data = AudioData(left: left, right: right, sampleRate: audio.sampleRate)
         let name: String
         switch resampleSource {
         case .son: name = "rs \(project.pads[src].name)"
-        case .piste: name = "rs piste \(padLabel(src).lowercased())"
+        case .piste: name = "rs track \(padLabel(src).lowercased())"
         case .pattern: name = "rs pattern \(pattern + 1)"
         }
         do {
@@ -835,7 +933,7 @@ final class AppState: ObservableObject {
             markDirty()
             message = String(format: "resample → %@ · %.1f s", padLabel(dest).lowercased(), Double(n) / audio.sampleRate)
         } catch {
-            message = "échec du resample : \(error.localizedDescription)"
+            message = "resample failed: \(error.localizedDescription)"
             Log.write(message ?? "")
         }
     }
@@ -855,7 +953,7 @@ final class AppState: ObservableObject {
             audio.requestRecordPermission { [weak self] granted in
                 self?.samplingArmed = granted
                 if !granted {
-                    self?.message = "accès au micro refusé : Réglages > Confidentialité > Micro > Sampler"
+                    self?.message = "mic access denied"
                 }
             }
         }
@@ -865,7 +963,7 @@ final class AppState: ObservableObject {
         if audio.startRecording() {
             recordingPad = pad
         } else {
-            message = "pas d'entrée audio disponible"
+            message = "no audio input"
         }
     }
 
@@ -877,7 +975,7 @@ final class AppState: ObservableObject {
             data = try SampleIO.resample(data, to: audio.sampleRate)
             data = SampleIO.trimLeadingSilence(data, thresholdDb: trimThresholdDb)
             guard Double(data.frames) > 0.05 * audio.sampleRate else {
-                message = "enregistrement trop court"
+                message = "recording too short"
                 return
             }
             if normalizeRecordings { data = SampleIO.normalize(data) }
@@ -885,7 +983,7 @@ final class AppState: ObservableObject {
             try storeAndAssign(data, name: name, pad: pad)
             Log.write("Sample enregistré sur le pad \(pad) : \(data.frames) frames depuis \(audio.inputName)")
         } catch {
-            message = "échec de l'enregistrement : \(error.localizedDescription)"
+            message = "recording failed: \(error.localizedDescription)"
             Log.write(message ?? "")
         }
     }
@@ -932,7 +1030,7 @@ final class AppState: ObservableObject {
                 Log.write(message ?? "")
             }
         }
-        if imported > 1 { message = "\(imported) samples importés" }
+        if imported > 1 { message = "\(imported) samples imported" }
     }
 
     // MARK: - Échantillons en mémoire
@@ -945,7 +1043,7 @@ final class AppState: ObservableObject {
         } else {
             let used = Set(samples.values.map { $0.id })
             guard let free = (0..<Int32(256)).first(where: { !used.contains($0) }) else {
-                message = "trop de samples chargés (256 max)"
+                message = "too many samples (256 max)"
                 return false
             }
             id = free
@@ -1001,7 +1099,7 @@ final class AppState: ObservableObject {
             project.pads[pad] = cfg
             apply(pad)
         } catch {
-            message = "normalisation impossible : \(error.localizedDescription)"
+            message = "normalize failed: \(error.localizedDescription)"
         }
     }
 
@@ -1042,7 +1140,7 @@ final class AppState: ObservableObject {
     func makeBass(pad: Int) {
         var cfg = PadConfig(kind: .melodic)
         cfg.bass = BassParams.presets.first { $0.preset == "hardbounce" } ?? BassParams()
-        cfg.name = "basse"
+        cfg.name = "bass"
         project.pads[pad] = cfg
         apply(pad)
         bassPeaks[pad] = cfg.bass?.previewPeaks(sampleRate: audio.sampleRate)
@@ -1139,6 +1237,11 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Note active du pad en mode Pas (celle que prend un pas qu'on allume).
+    func activeNoteLabel(_ pad: Int) -> String {
+        project.pads[pad].kind == .drum ? "chop \(lastSlice(pad) + 1)" : noteLabel(lastVariation[pad])
+    }
+
     /// Dernière slice jouée sur ce pad (c'est elle qu'on retouche, comme sur le PO).
     func lastSlice(_ pad: Int) -> Int {
         let n = project.pads[pad].slices.count
@@ -1199,7 +1302,7 @@ final class AppState: ObservableObject {
     }
 
     /// Crêtes d'une partie du sample (loupe), lo..hi en 0..1.
-    func zoomPeaks(_ pad: Int, from lo: Float, to hi: Float, bins: Int = 300) -> [Float] {
+    func zoomPeaks(_ pad: Int, from lo: Float, to hi: Float, bins: Int = 300, normalize: Bool = true) -> [Float] {
         guard let file = project.pads[pad].sampleFile, let mono = monoData(file), mono.count > 1, hi > lo else { return [] }
         let a = Int(lo * Float(mono.count - 1)), b = max(a + 1, Int(hi * Float(mono.count - 1)))
         var out = [Float](repeating: 0, count: bins)
@@ -1211,7 +1314,7 @@ final class AppState: ObservableObject {
             out[k] = m
         }
         let peak = out.max() ?? 0
-        return peak > 0 ? out.map { $0 / peak } : out
+        return normalize && peak > 0 ? out.map { $0 / peak } : out
     }
 
     // MARK: - Sauvegarde
@@ -1243,6 +1346,17 @@ final class AppState: ObservableObject {
         project.fxAutomation = (0..<Layout.patterns).map { p in
             (0..<Layout.maxSteps).map { Int(sc_get_fx_automation(core, Int32(p), Int32($0))) }
         }
+        var amounts: [FxAmountData] = []
+        for p in 0..<Layout.patterns {
+            for s in 0..<Layout.maxSteps where project.fxAutomation[p][s] != 0 {
+                for fx in AppState.fxWithAmount.sorted() {
+                    let v = sc_get_fx_auto_amount(core, Int32(p), Int32(s), Int32(fx))
+                    if v >= 0 { amounts.append(FxAmountData(pattern: p, step: s, fx: fx, value: v)) }
+                }
+            }
+        }
+        project.fxAmounts = amounts
+        project.fxLevels = fxLevels
         var snapshot = project
         snapshot.steps = steps
         do {
@@ -1294,11 +1408,20 @@ final class AppState: ObservableObject {
                 sc_set_track_length(core, Int32(p), Int32(pad), Int32(len))
             }
         }
+        for p in 0..<Layout.patterns { sc_clear_fx_automation(core, Int32(p)) }
         for (p, row) in project.fxAutomation.prefix(Layout.patterns).enumerated() {
             for (s, mask) in row.prefix(Layout.maxSteps).enumerated() {
                 sc_set_fx_automation(core, Int32(p), Int32(s), Int32(mask))
             }
         }
+        for a in project.fxAmounts where a.pattern < Layout.patterns && a.step < Layout.maxSteps && a.fx < 16 {
+            sc_set_fx_auto_amount(core, Int32(a.pattern), Int32(a.step), Int32(a.fx), a.value)
+        }
+        fxLevels = (0..<16).map { fx in
+            fx < project.fxLevels.count ? project.fxLevels[fx] : sc_fx_default_amount(Int32(fx))
+        }
+        for fx in 0..<16 { sc_set_fx_amount(core, Int32(fx), fxLevels[fx]) }
+        liveFxLevels = fxLevels
         project.steps = []
         sc_set_tempo(core, project.tempo)
         sc_set_swing(core, project.swing)
@@ -1353,7 +1476,7 @@ final class AppState: ObservableObject {
         return ids.compactMap { id -> ProjectEntry? in
             let url = projectsRoot.appendingPathComponent(id).appendingPathComponent("projet.json")
             guard let data = try? Data(contentsOf: url) else { return nil }
-            let name = (try? JSONDecoder().decode(ProjectHeader.self, from: data))?.name ?? "sans titre"
+            let name = (try? JSONDecoder().decode(ProjectHeader.self, from: data))?.name ?? "untitled"
             let date = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? .distantPast
             return ProjectEntry(id: id, name: name, date: date)
         }
@@ -1409,9 +1532,9 @@ final class AppState: ObservableObject {
             project.name = Self.cleanName(name)
             save()
             UserDefaults.standard.set(newID, forKey: "lastProject")
-            message = "enregistré : \(project.name)"
+            message = "saved: \(project.name)"
         } catch {
-            message = "copie impossible : \(error.localizedDescription)"
+            message = "copy failed: \(error.localizedDescription)"
         }
     }
 
@@ -1421,7 +1544,7 @@ final class AppState: ObservableObject {
         let entry = listProjects().first { $0.id == id }
         guard (try? fm.copyItem(at: projectsRoot.appendingPathComponent(id),
                                 to: projectsRoot.appendingPathComponent(newID))) != nil else { return }
-        renameProject(id: newID, to: (entry?.name ?? "projet") + " copie")
+        renameProject(id: newID, to: (entry?.name ?? "project") + " copy")
     }
 
     func deleteProject(id: String) {
@@ -1439,7 +1562,7 @@ final class AppState: ObservableObject {
 
     private static func cleanName(_ name: String) -> String {
         let t = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "sans titre" : String(t.prefix(40))
+        return t.isEmpty ? "untitled" : String(t.prefix(40))
     }
 
     /// Versions d'avant le lot 6 : un seul projet dans Documents/Projet.
@@ -1449,7 +1572,7 @@ final class AppState: ObservableObject {
         let id = UUID().uuidString
         do {
             try fm.moveItem(at: legacy, to: projectsRoot.appendingPathComponent(id))
-            renameProject(id: id, to: "mon projet")
+            renameProject(id: id, to: "my project")
             UserDefaults.standard.set(id, forKey: "lastProject")
             Log.write("Ancien projet déplacé dans Projets/\(id)")
         } catch {

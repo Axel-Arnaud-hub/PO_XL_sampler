@@ -29,8 +29,8 @@ struct ContextBarView: View {
         return HStack(spacing: 6) {
             Text(">").font(Theme.mono(12, .bold)).foregroundStyle(Theme.dim)
             Text(state.padLabel(state.selectedPad)).font(Theme.mono(12, .semibold)).foregroundStyle(accent)
-            Text(cfg.hasContent ? cfg.name : "vide").font(Theme.mono(12)).foregroundStyle(Theme.text).lineLimit(1)
-            Text((cfg.kind == .drum ? "· batt" : "· mélo") + (cfg.poly > 1 ? " · poly \(cfg.poly)" : "")).font(Theme.mono(11)).foregroundStyle(Theme.dim)
+            Text(cfg.hasContent ? cfg.name : "empty").font(Theme.mono(12)).foregroundStyle(Theme.text).lineLimit(1)
+            Text((cfg.kind == .drum ? "· drum" : "· mel") + (cfg.poly > 1 ? " · poly \(cfg.poly)" : "")).font(Theme.mono(11)).foregroundStyle(Theme.dim)
         }
     }
 
@@ -40,10 +40,18 @@ struct ContextBarView: View {
                 BankPicker()
                 Spacer()
             }
-            if let stage = state.resampleStage {
+            if let src = state.copySource {
+                HStack(spacing: 6) {
+                    PillButton(title: "sound", on: !state.copyWithSteps, accent: accent) { state.copyWithSteps = false }
+                    PillButton(title: "sound + steps", on: state.copyWithSteps, accent: accent) { state.copyWithSteps = true }
+                    Spacer()
+                    PillButton(title: "cancel", accent: accent) { state.cancelCopy() }
+                }
+                caption("> copy \(state.padLabel(src).lowercased()) →")
+            } else if let stage = state.resampleStage {
                 HStack(spacing: 6) {
                     ForEach(AppState.ResampleSource.allCases) { src in
-                        PillButton(title: src.rawValue, on: state.resampleSource == src, accent: accent) {
+                        PillButton(title: src.title, on: state.resampleSource == src, accent: accent) {
                             state.setResampleSource(src)
                         }
                     }
@@ -52,18 +60,17 @@ struct ContextBarView: View {
                 caption(resampleCaption(stage))
             } else {
                 selectedTitle
-                caption(state.samplingArmed ? "> maintiens un pad" : "1-8 mélo · 9-16 batt")
             }
         }
     }
 
     private func resampleCaption(_ stage: AppState.ResampleStage) -> String {
         switch stage {
-        case .source: return "> source : touche un pad"
+        case .source: return "> source ?"
         case .destination(let src):
             let what = state.resampleSource == .pattern ? "pattern \(state.pattern + 1)"
                                                          : state.padLabel(src).lowercased()
-            return "> \(what) → touche la destination"
+            return "> \(what) →"
         }
     }
 
@@ -73,7 +80,7 @@ struct ContextBarView: View {
             if state.selected.kind == .drum {
                 caption("\(max(1, state.selected.slices.count)) chops")
             } else {
-                caption("\(noteNames[state.project.scaleRoot].lowercased()) \(state.project.scaleType.rawValue.lowercased())")
+                caption("\(noteNames[state.project.scaleRoot]) \(state.project.scaleType.title)")
             }
         }
     }
@@ -82,6 +89,8 @@ struct ContextBarView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 BankPicker()
+                Text("♪ " + state.activeNoteLabel(state.selectedPad))
+                    .font(Theme.mono(11, .medium)).foregroundStyle(accent).lineLimit(1)
                 Spacer()
                 if state.trackLength > 16 {
                     ForEach(0..<((state.trackLength + 15) / 16), id: \.self) { p in
@@ -89,17 +98,17 @@ struct ContextBarView: View {
                     }
                 }
                 Menu {
-                    Section("longueur du pad \(state.padLabel(state.selectedPad).lowercased())") {
+                    Section("track length \(state.padLabel(state.selectedPad).lowercased())") {
                         ForEach([3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64], id: \.self) { n in
-                            Button("\(n) pas") { state.setTrackLength(n) }
+                            Button("\(n) steps") { state.setTrackLength(n) }
                         }
                     }
                     Divider()
-                    Button("effacer la piste", role: .destructive) { state.clearTrack() }
-                    Button("effacer les fx", role: .destructive) { state.clearFxAutomation() }
-                    Button("effacer le pattern", role: .destructive) { state.clearPattern() }
+                    Button("clear track", role: .destructive) { state.clearTrack() }
+                    Button("clear fx", role: .destructive) { state.clearFxAutomation() }
+                    Button("clear pattern", role: .destructive) { state.clearPattern() }
                 } label: {
-                    Text("\(state.trackLength)/\(state.patternLength) pas ▾")
+                    Text("\(state.trackLength)/\(state.patternLength) steps ▾")
                         .font(Theme.mono(11, .medium))
                         .padding(.horizontal, 10)
                         .frame(height: 28)
@@ -118,7 +127,7 @@ struct ContextBarView: View {
     /// Mode fx : « no fx » tenu coupe tout (et s'enregistre avec ●), comme sur le PO-33.
     private var fxBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(state.noFxHeld ? "no fx" : "no fx · maintenir")
+            Text("no fx")
                 .font(Theme.mono(13, .heavy))
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .foregroundStyle(state.noFxHeld ? Theme.onAccent : Theme.text)
@@ -130,7 +139,6 @@ struct ContextBarView: View {
                         .onChanged { _ in if !state.noFxHeld { state.setNoFx(true) } }
                         .onEnded { _ in state.setNoFx(false) }
                 )
-            caption(state.liveRecord ? "● les fx tenus s'enregistrent" : "> maintiens un effet")
         }
     }
 
@@ -189,19 +197,19 @@ struct ContextBarView: View {
     private var patternsBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                PillButton(title: "chaîne", icon: "link", on: state.chainMode, accent: accent) { state.chainMode.toggle() }
+                PillButton(title: "chain", icon: "link", on: state.chainMode, accent: accent) { state.chainMode.toggle() }
                 if !state.project.chain.isEmpty {
-                    PillButton(title: "vider", accent: accent) { state.clearChain() }
+                    PillButton(title: "clear", accent: accent) { state.clearChain() }
                 }
                 Spacer()
                 Menu {
                     ForEach(0..<Layout.patterns, id: \.self) { p in
                         if p != state.pattern {
-                            Button("vers p\(p + 1)") { state.copyPattern(to: p) }
+                            Button("to p\(p + 1)") { state.copyPattern(to: p) }
                         }
                     }
                 } label: {
-                    Text("copier p\(state.pattern + 1) ▾")
+                    Text("copy p\(state.pattern + 1) ▾")
                         .font(Theme.mono(11, .medium))
                         .padding(.horizontal, 10)
                         .frame(height: 28)
@@ -209,9 +217,9 @@ struct ContextBarView: View {
                         .termBox(Theme.lineStrong)
                 }
             }
-            caption(state.project.chain.isEmpty
-                    ? (state.chainMode ? "> touche dans l'ordre" : "> touche un pattern")
-                    : "chaîne : " + state.project.chain.map { "p\($0 + 1)" }.joined(separator: " "))
+            if !state.project.chain.isEmpty {
+                caption("chain: " + state.project.chain.map { "p\($0 + 1)" }.joined(separator: " "))
+            }
         }
     }
 }

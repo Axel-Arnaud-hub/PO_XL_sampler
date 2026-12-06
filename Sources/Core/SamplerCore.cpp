@@ -48,7 +48,8 @@ struct PadParams {
                                             0.0f, 1.0f, 0.0f,           // mode, vitesse, sync
                                             80.0f, 4.0f, 0.05f, 0.5f, 0.2f,  // grain : taille, densité, dispersion, scan, spread
                                             0.0f, 0.0f, 1.0f, 0.0f,     // boucle : on, début, fin, durée (tenu)
-                                            0.0f, 1.0f};                // bus reverb, bus delay
+                                            0.0f, 1.0f,                 // bus reverb, bus delay
+                                            0.0f};                      // nudge
         for (int i = 0; i < SC_P_COUNT; ++i) v[i].store(defaults[i], std::memory_order_relaxed);
     }
     float get(int p) const { return v[p].load(std::memory_order_relaxed); }
@@ -240,10 +241,44 @@ struct SamplerCore {
         int slice = -1;
     };
     std::array<Retrig, SC_NUM_PADS> retrig{};
+    // nudge : pas joués en retard (compte à rebours) ou en avance (déjà joués avant leur heure)
+    struct Late {
+        double countdown = 0;
+        int pat = 0, ls = 0;
+        bool on = false;
+    };
+    std::array<Late, SC_NUM_PADS> late{};
+    std::array<bool, SC_NUM_PADS> earlyDone{};
+    std::array<float, SC_NUM_PADS> nudgeNow{};
+    int lateCount = 0;
     int retrigActive = 0;
     // automation des effets punch-in : effets tenus à chaque pas du pattern, enregistrés avec ● en lecture
     std::vector<std::atomic<uint16_t>> fxAuto;
     int autoMask = 0;
+    // intensité des effets : valeur du doigt (UI), valeur enregistrée par pas (0 = aucune, sinon 1..255),
+    // valeur rejouée au pas courant, valeur lissée
+    std::array<std::atomic<float>, SC_NUM_FX> fxAmt{};
+    std::vector<std::atomic<uint8_t>> fxAutoAmt;
+    std::array<float, SC_NUM_FX> autoAmt{};
+    std::array<float, SC_NUM_FX> amtS{};
+    int fxCoefCount = 0;
+    static float defaultAmount(int f) {
+        switch (f) {
+            case SC_FX_LOWPASS: return 0.37f;       // ~500 Hz
+            case SC_FX_HIGHPASS: return 0.62f;      // ~1,2 kHz
+            case SC_FX_DISTORTION: return 0.5f;     // drive x6
+            case SC_FX_REVERB_THROW: return 0.625f; // envoi plein
+            case SC_FX_BITCRUSH: return 0.45f;      // ~8 bits, ~7,5 kHz
+            default: return 1.0f;
+        }
+    }
+    static uint8_t encAmt(float a) { return static_cast<uint8_t>(1 + std::lround(clampf(a, 0.0f, 1.0f) * 254.0f)); }
+    static float decAmt(uint8_t u, int f) { return u == 0 ? defaultAmount(f) : (u - 1) / 254.0f; }
+    float amountTarget(int f) const {
+        if (fxOn[f].load(std::memory_order_relaxed)) return fxAmt[f].load(std::memory_order_relaxed);
+        if ((autoMask >> f) & 1) return autoAmt[f];
+        return fxAmt[f].load(std::memory_order_relaxed);
+    }
     std::atomic<int> killAll{0};
     std::atomic<int> noFx{0};  // bouton « no fx » tenu : coupe l'automation (et l'efface si ● armé)
 
@@ -275,6 +310,7 @@ struct SamplerCore {
     dsp::TanhADAA distL, distR;
     dsp::DCBlock dcL, dcR, dcDistL, dcDistR;
     float crushHoldL = 0, crushHoldR = 0, crushCount = 0;
+    float crushStep = 4, crushLevels = 127, distDrive = 6, distOut = 0.5f, amtSmooth = 0.001f;
     dsp::Reverb reverb;
     dsp::Limiter limiter;
     std::atomic<float> peak{0};
@@ -288,7 +324,8 @@ struct SamplerCore {
           stepEnd(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
           stepRetrig(SC_NUM_PATTERNS * SC_NUM_PADS * SC_MAX_STEPS),
           trackLength(SC_NUM_PATTERNS * SC_NUM_PADS),
-          fxAuto(SC_NUM_PATTERNS * SC_MAX_STEPS) {
+          fxAuto(SC_NUM_PATTERNS * SC_MAX_STEPS),
+          fxAutoAmt(SC_NUM_PATTERNS * SC_MAX_STEPS * SC_NUM_FX) {
         for (auto &s : samples) s.store(nullptr);
         for (auto &p : padSample) p.store(-1);
         for (auto &m : mute) m.store(0);
@@ -320,6 +357,11 @@ struct SamplerCore {
         for (auto &x : stepRetrig) x.store(0, std::memory_order_relaxed);
         for (auto &x : trackLength) x.store(0, std::memory_order_relaxed);
         for (auto &x : fxAuto) x.store(0, std::memory_order_relaxed);
+        for (auto &x : fxAutoAmt) x.store(0, std::memory_order_relaxed);
+        for (int f = 0; f < SC_NUM_FX; ++f) {
+            fxAmt[f].store(defaultAmount(f), std::memory_order_relaxed);
+            autoAmt[f] = amtS[f] = defaultAmount(f);
+        }
         for (auto &x : trackStepNow) x.store(-1, std::memory_order_relaxed);
         skipStep.fill(-1);
 
@@ -366,6 +408,7 @@ struct SamplerCore {
         reverb.init(sr);
         limiter.init(sr);
         smooth = 1.0f / (0.005f * sr);
+        amtSmooth = 1.0f / (0.02f * sr);
     }
 
     bool ownsSamples = true;  // false pour une copie de rendu hors temps réel (resample)
@@ -956,48 +999,108 @@ struct SamplerCore {
                 if (rec) slot.store(0, std::memory_order_relaxed);  // « no fx » enregistré sur ce pas
             } else if (ui && rec) {
                 slot.store(static_cast<uint16_t>(ui), std::memory_order_relaxed);
+                for (int f = 0; f < SC_NUM_FX; ++f)
+                    if ((ui >> f) & 1)
+                        fxAutoAmt[(pat * SC_MAX_STEPS + s) * SC_NUM_FX + f].store(
+                            encAmt(fxAmt[f].load(std::memory_order_relaxed)), std::memory_order_relaxed);
             }
             autoMask = slot.load(std::memory_order_relaxed);
+            for (int f = 0; f < SC_NUM_FX; ++f)
+                if ((autoMask >> f) & 1)
+                    autoAmt[f] = decAmt(fxAutoAmt[(pat * SC_MAX_STEPS + s) * SC_NUM_FX + f].load(std::memory_order_relaxed), f);
         }
         for (int pad = 0; pad < SC_NUM_PADS; ++pad) {
             const int ls = absStep % trackLen(pat, pad);  // pas local de la séquence du pad
             trackStepNow[pad].store(ls, std::memory_order_relaxed);
-            const int idx = stepIndex(pat, pad, ls);
-            const uint8_t vel = stepVel[idx].load(std::memory_order_relaxed);
-            if (!vel) continue;
-            if (skipStep[pad] == ls) {  // déjà joué en live juste avant ce pas
-                skipStep[pad] = -1;
+            if (earlyDone[pad]) {  // nudge − : ce pas a déjà été joué en avance
+                earlyDone[pad] = false;
                 continue;
             }
-            if (!padAudible(pad, anySolo)) continue;
-            const int note = stepNote[idx].load(std::memory_order_relaxed);
-            const float s0 = decodePos(stepStart[idx].load(std::memory_order_relaxed));
-            const float s1 = decodePos(stepEnd[idx].load(std::memory_order_relaxed));
-            const bool drum = padKind[pad].load(std::memory_order_relaxed) == 1;
-            const float semis = drum ? 0.0f : static_cast<float>(note);
-            const int slice = drum ? note : -1;
-            startVoice(pad, vel / 255.0f, semis, slice, true, s0, s1);
-            const int r = stepRetrig[idx].load(std::memory_order_relaxed);
-            if (r > 1) {
-                Retrig &rt = retrig[pad];
-                if (rt.left == 0) ++retrigActive;
-                rt.left = r - 1;
-                rt.interval = sps / r;
-                rt.countdown = rt.interval;
-                rt.vel = vel / 255.0f;
-                rt.note = semis;
-                rt.slice = slice;
-                rt.s0 = s0;
-                rt.s1 = s1;
-            } else if (retrig[pad].left > 0) {
-                retrig[pad].left = 0;
-                --retrigActive;
+            const float nudge = nudgeNow[pad];
+            if (nudge > 0.001f) {  // nudge + : joué un peu plus tard
+                Late &lt = late[pad];
+                if (lt.on) firePadStep(pad, lt.pat, lt.ls, anySolo, sps);  // le précédent n'a pas encore sonné
+                else ++lateCount;
+                lt = {nudge * sps, pat, ls, true};
+                continue;
             }
+            firePadStep(pad, pat, ls, anySolo, sps);
         }
         if (metronome.load(std::memory_order_relaxed) && (s % 4) == 0) {
             clickEnv = 0.35f;
             clickFreq = (s == 0) ? 1800.0f : 1200.0f;
             clickPhase = 0;
+        }
+    }
+
+    void firePadStep(int pad, int pat, int ls, bool anySolo, double sps) {
+        const int idx = stepIndex(pat, pad, ls);
+        const uint8_t vel = stepVel[idx].load(std::memory_order_relaxed);
+        if (!vel) return;
+        if (skipStep[pad] == ls) {  // déjà joué en live juste avant ce pas
+            skipStep[pad] = -1;
+            return;
+        }
+        if (!padAudible(pad, anySolo)) return;
+        const int note = stepNote[idx].load(std::memory_order_relaxed);
+        const float s0 = decodePos(stepStart[idx].load(std::memory_order_relaxed));
+        const float s1 = decodePos(stepEnd[idx].load(std::memory_order_relaxed));
+        const bool drum = padKind[pad].load(std::memory_order_relaxed) == 1;
+        const float semis = drum ? 0.0f : static_cast<float>(note);
+        const int slice = drum ? note : -1;
+        startVoice(pad, vel / 255.0f, semis, slice, true, s0, s1);
+        const int r = stepRetrig[idx].load(std::memory_order_relaxed);
+        if (r > 1) {
+            Retrig &rt = retrig[pad];
+            if (rt.left == 0) ++retrigActive;
+            rt.left = r - 1;
+            rt.interval = sps / r;
+            rt.countdown = rt.interval;
+            rt.vel = vel / 255.0f;
+            rt.note = semis;
+            rt.slice = slice;
+            rt.s0 = s0;
+            rt.s1 = s1;
+        } else if (retrig[pad].left > 0) {
+            retrig[pad].left = 0;
+            --retrigActive;
+        }
+    }
+
+    /// Nudge − : à l'approche du pas suivant, on joue en avance les pads décalés vers l'avant.
+    void fireEarly(int len, double sw, bool anySolo, double sps) {
+        int pat = currentPattern.load(std::memory_order_relaxed);
+        if (!stepFired) {
+            // pas courant retardé par le swing, pas encore joué : on peut encore l'avancer
+            const double at = (step & 1) ? sw : 0.0;
+            for (int pad = 0; pad < SC_NUM_PADS; ++pad) {
+                const float nudge = nudgeNow[pad];
+                if (nudge >= -0.001f || earlyDone[pad] || stepPhase < at + nudge) continue;
+                earlyDone[pad] = true;
+                firePadStep(pad, pat, std::max(0, absStep) % trackLen(pat, pad), anySolo, sps);
+            }
+            return;
+        }
+        const int nextStep = step + 1;
+        const double nextAt = 1.0 + ((nextStep & 1) ? sw : 0.0);  // heure du pas suivant, en pas
+        int abs = absStep + 1;
+        if (nextStep >= len) {  // fin du pattern : quel pattern vient ensuite ?
+            int nextPat = pat;
+            const int cl = chainLen.load(std::memory_order_relaxed);
+            if (cl > 0) nextPat = chain[(chainIndex + 1) % cl].load(std::memory_order_relaxed);
+            else {
+                const int q = queuedPattern.load(std::memory_order_relaxed);
+                if (q >= 0) nextPat = q;
+            }
+            if (nextPat != pat) abs = 0;
+            pat = nextPat;
+        }
+        for (int pad = 0; pad < SC_NUM_PADS; ++pad) {
+            const float nudge = nudgeNow[pad];
+            if (nudge >= -0.001f || earlyDone[pad]) continue;
+            if (stepPhase < nextAt + nudge) continue;
+            earlyDone[pad] = true;
+            firePadStep(pad, pat, abs % trackLen(pat, pad), anySolo, sps);
         }
     }
 
@@ -1278,6 +1381,9 @@ struct SamplerCore {
             for (auto &rt : retrig) rt.left = 0;
             retrigActive = 0;
             autoMask = 0;
+            for (auto &lt : late) lt.on = false;
+            lateCount = 0;
+            earlyDone.fill(false);
         }
         if (killAll.exchange(0, std::memory_order_relaxed)) {  // bouton stop : on coupe tout (fondu de 5 ms)
             for (auto &v : voices)
@@ -1336,7 +1442,13 @@ struct SamplerCore {
         const float throwT = fxActive(SC_FX_REVERB_THROW) ? 1.0f : 0.0f;
         const float bufT = wantBuf >= 0 ? 1.0f : 0.0f;
         const float pitchT = wantPitch >= 0 ? 1.0f : 0.0f;
-        const float crushStep = sr / 11025.0f;
+
+        // nudge de chaque pad (lu une fois par bloc)
+        bool anyEarly = false;
+        for (int pad = 0; pad < SC_NUM_PADS; ++pad) {
+            nudgeNow[pad] = clampf(params[pad].get(SC_P_NUDGE), -0.5f, 0.5f);
+            if (nudgeNow[pad] < -0.001f) anyEarly = true;
+        }
 
         // ---- Étape A : séquenceur et voix, chaque voix écrit dans le bus de son pad
         blockStepCount = 0;
@@ -1353,6 +1465,19 @@ struct SamplerCore {
                     fireStep(step, anySolo, sps);
                     publishScope();
                     if (blockStepCount < kMaxBlockSteps) blockSteps[blockStepCount++] = {n, step};
+                }
+                if (anyEarly) fireEarly(len, sw, anySolo, sps);
+                if (lateCount > 0) {
+                    for (int pad = 0; pad < SC_NUM_PADS; ++pad) {
+                        Late &lt = late[pad];
+                        if (!lt.on) continue;
+                        lt.countdown -= 1.0;
+                        if (lt.countdown <= 0) {
+                            lt.on = false;
+                            --lateCount;
+                            firePadStep(pad, lt.pat, lt.ls, anySolo, sps);
+                        }
+                    }
                 }
                 stepPhase += 1.0 / sps;
                 if (stepPhase >= 1.0) {
@@ -1421,8 +1546,26 @@ struct SamplerCore {
 
             // --- reverb (envois des pads + "throw" du master)
             throwMix = approach(throwMix, throwT, smooth);
+            // intensités lissées (~20 ms) ; coefficients des filtres recalculés toutes les 16 frames
+            for (int f = SC_FX_LOWPASS; f <= SC_FX_BITCRUSH; ++f) amtS[f] += (amountTarget(f) - amtS[f]) * amtSmooth;
+            if (++fxCoefCount >= 16) {
+                fxCoefCount = 0;
+                const float aL = amtS[SC_FX_LOWPASS], aH = amtS[SC_FX_HIGHPASS];
+                const float fcL = 60.0f * std::pow(300.0f, aL), fcH = 30.0f * std::pow(400.0f, aH);
+                const float qL = 1.0f + 1.2f * (1.0f - aL);  // un peu plus de résonance filtre fermé
+                fxLpL.set(fcL, qL, sr);
+                fxLpR.set(fcL, qL, sr);
+                fxHpL.set(fcH, 1.2f, sr);
+                fxHpR.set(fcH, 1.2f, sr);
+                distDrive = 1.5f * std::pow(16.0f, amtS[SC_FX_DISTORTION]);
+                distOut = 1.22f / std::sqrt(distDrive);
+                const float aC = amtS[SC_FX_BITCRUSH];
+                crushLevels = std::exp2(11.0f - 9.0f * aC);
+                crushStep = sr / (22050.0f * std::pow(2000.0f / 22050.0f, aC));
+            }
+            const float throwAmt = 1.6f * amtS[SC_FX_REVERB_THROW];
             float rvL, rvR;
-            reverb.process(l * throwMix, r * throwMix, rvL, rvR);
+            reverb.process(l * throwMix * throwAmt, r * throwMix * throwAmt, rvL, rvR);
             l += rvL;
             r += rvR;
 
@@ -1496,13 +1639,13 @@ struct SamplerCore {
             // --- distorsion anti-aliasée
             distMix = approach(distMix, distT, smooth);
             if (distMix > 0) {
-                const float dl = dcDistL.process(distL.process(l * 6.0f)) * 0.5f;
-                const float dr = dcDistR.process(distR.process(r * 6.0f)) * 0.5f;
+                const float dl = dcDistL.process(distL.process(l * distDrive)) * distOut;
+                const float dr = dcDistR.process(distR.process(r * distDrive)) * distOut;
                 l = l + (dl - l) * distMix;
                 r = r + (dr - r) * distMix;
             } else {
-                distL.process(l * 6.0f);
-                distR.process(r * 6.0f);
+                distL.process(l * distDrive);
+                distR.process(r * distDrive);
             }
 
             // --- bitcrush (8 bits, ~11 kHz)
@@ -1511,8 +1654,8 @@ struct SamplerCore {
                 crushCount += 1.0f;
                 if (crushCount >= crushStep) {
                     crushCount -= crushStep;
-                    crushHoldL = std::round(l * 127.0f) / 127.0f;
-                    crushHoldR = std::round(r * 127.0f) / 127.0f;
+                    crushHoldL = std::round(l * crushLevels) / crushLevels;
+                    crushHoldR = std::round(r * crushLevels) / crushLevels;
                 }
                 l = l + (crushHoldL - l) * crushMix;
                 r = r + (crushHoldR - r) * crushMix;
@@ -1863,6 +2006,8 @@ void sc_copy_pattern(SamplerCore *core, int from, int to) {
         core->trackLength[to * SC_NUM_PADS + pad].store(core->trackLength[from * SC_NUM_PADS + pad].load());
     for (int s = 0; s < SC_MAX_STEPS; ++s)
         core->fxAuto[to * SC_MAX_STEPS + s].store(core->fxAuto[from * SC_MAX_STEPS + s].load());
+    for (int i = 0; i < SC_MAX_STEPS * SC_NUM_FX; ++i)
+        core->fxAutoAmt[to * SC_MAX_STEPS * SC_NUM_FX + i].store(core->fxAutoAmt[from * SC_MAX_STEPS * SC_NUM_FX + i].load());
     core->patternLength[to].store(core->patternLength[from].load());
 }
 
@@ -1880,6 +2025,7 @@ void sc_stop_all(SamplerCore *core) {
 void sc_clear_fx_automation(SamplerCore *core, int pattern) {
     if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS) return;
     for (int s = 0; s < SC_MAX_STEPS; ++s) core->fxAuto[pattern * SC_MAX_STEPS + s].store(0);
+    for (int i = 0; i < SC_MAX_STEPS * SC_NUM_FX; ++i) core->fxAutoAmt[pattern * SC_MAX_STEPS * SC_NUM_FX + i].store(0);
 }
 
 int sc_get_fx_automation(SamplerCore *core, int pattern, int step) {
@@ -1890,6 +2036,24 @@ int sc_get_fx_automation(SamplerCore *core, int pattern, int step) {
 void sc_set_fx_automation(SamplerCore *core, int pattern, int step, int mask) {
     if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS) return;
     core->fxAuto[pattern * SC_MAX_STEPS + step].store(static_cast<uint16_t>(mask & 0xFFFF));
+}
+
+void sc_set_fx_amount(SamplerCore *core, int fx, float amount) {
+    if (core && fx >= 0 && fx < SC_NUM_FX && std::isfinite(amount)) core->fxAmt[fx].store(clampf(amount, 0.0f, 1.0f));
+}
+
+float sc_fx_default_amount(int fx) { return SamplerCore::defaultAmount(fx); }
+
+float sc_get_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx) {
+    if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS || fx < 0 || fx >= SC_NUM_FX) return -1;
+    const uint8_t u = core->fxAutoAmt[(pattern * SC_MAX_STEPS + step) * SC_NUM_FX + fx].load();
+    return u == 0 ? -1.0f : (u - 1) / 254.0f;
+}
+
+void sc_set_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx, float amount) {
+    if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS || fx < 0 || fx >= SC_NUM_FX) return;
+    core->fxAutoAmt[(pattern * SC_MAX_STEPS + step) * SC_NUM_FX + fx].store(
+        amount < 0 || !std::isfinite(amount) ? 0 : SamplerCore::encAmt(amount));
 }
 
 void sc_set_fx(SamplerCore *core, int fx, int on) {
@@ -2389,6 +2553,8 @@ int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, 
             c->mute[pad].store(0);  // la piste seule, sans les fx punch-in (ils agissent sur tout le mix)
         } else {
             copyAtomics(c->fxAuto, core->fxAuto);  // tout le pattern : avec les fx punch-in enregistrés
+            copyAtomics(c->fxAutoAmt, core->fxAutoAmt);
+            for (int f = 0; f < SC_NUM_FX; ++f) c->fxAmt[f].store(core->fxAmt[f].load());
         }
         int steps = c->patternLength[pattern].load();
         if (source == 1) {

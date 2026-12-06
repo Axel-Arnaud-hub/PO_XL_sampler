@@ -104,10 +104,10 @@ struct BassParams: Codable, Equatable {
         if let name = try? c.decodeIfPresent(String.self, forKey: .preset) { preset = name } else { preset = "" }
     }
 
-    static let waveNames = ["scie", "carré", "sinus", "tri"]
-    static let filterNames = ["ladder", "303", "12 dB", "bande"]
-    static let driveNames = ["lampe", "dure", "fuzz"]
-    static let lfoDestNames = ["filtre", "hauteur", "volume", "largeur"]
+    static let waveNames = ["saw", "square", "sine", "tri"]
+    static let filterNames = ["ladder", "303", "12 dB", "band"]
+    static let driveNames = ["tube", "hard", "fuzz"]
+    static let lfoDestNames = ["filter", "pitch", "volume", "width"]
 
     private static func make(_ name: String, _ v: [Float]) -> BassParams {
         BassParams(values: v, name: name)

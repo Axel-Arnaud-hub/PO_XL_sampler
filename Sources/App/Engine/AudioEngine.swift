@@ -28,7 +28,7 @@ final class AudioEngine {
             try session.setPreferredIOBufferDuration(128.0 / 48_000.0)  // 128 échantillons
             try session.setActive(true)
         } catch {
-            let message = "Session audio : \(error.localizedDescription)"
+            let message = "Audio session: \(error.localizedDescription)"
             lastError = message
             Log.write(message)
         }
@@ -71,7 +71,7 @@ final class AudioEngine {
             try engine.start()
             lastError = nil
         } catch {
-            lastError = "Moteur audio : \(error.localizedDescription)"
+            lastError = "Audio engine: \(error.localizedDescription)"
             Log.write(lastError ?? "")
         }
     }
@@ -200,6 +200,6 @@ final class AudioEngine {
 
     /// Nom de l'entrée active (micro de l'iPhone, interface USB-C...).
     var inputName: String {
-        AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName ?? "aucune"
+        AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName ?? "none"
     }
 }

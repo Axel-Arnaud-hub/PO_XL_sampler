@@ -9,9 +9,9 @@ struct BottomBarView: View {
     var body: some View {
         HStack(spacing: 0) {
             samplerButton
-            barButton(icon: "square.and.arrow.down", title: "importer") { showImporter = true }
-            barButton(icon: "waveform", title: "éditer") { showEditor = true }
-            barButton(icon: "gearshape", title: "réglages") { showSettings = true }
+            barButton(icon: "square.and.arrow.down", title: "import") { showImporter = true }
+            barButton(icon: "waveform", title: "edit") { showEditor = true }
+            barButton(icon: "gearshape", title: "settings") { showSettings = true }
         }
         .termBox()
     }
