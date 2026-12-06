@@ -29,6 +29,12 @@ let fxNames = ["loop 16", "loop 12", "loop short", "loop shorter",
 
 let bankNames = ["A", "B", "C", "D"]
 
+/// Audio mono gardé pour la loupe de l'éditeur de slices (un seul fichier à la fois).
+private struct ZoomCache {
+    let file: String
+    let mono: [Float]
+}
+
 private struct SampleInfo {
     let id: Int32
     let frames: Int
@@ -69,6 +75,9 @@ final class AppState: ObservableObject {
     @Published var liveRecord = false
     @Published var metronome = false
     @Published var samplingArmed = false
+    /// Resample en cours : on choisit la source puis la destination.
+    @Published var resampleStage: ResampleStage? = nil
+    @Published var resampleSource: ResampleSource = .piste
     @Published var recordingPad: Int?
     @Published var stepsVersion = 0
     @Published var message: String?
@@ -89,6 +98,7 @@ final class AppState: ObservableObject {
 
     /// Dernière note (mélodique) ou slice (batterie) jouée par pad, utilisée en mode Pas.
     private(set) var lastVariation = [Int](repeating: 0, count: Layout.pads)
+    private var zoomCache: ZoomCache?
 
     private var samples: [String: SampleInfo] = [:]
     private var timer: Timer?
@@ -172,6 +182,7 @@ final class AppState: ObservableObject {
 
     func setMode(_ newMode: PadMode) {
         if mode == .fx { releaseAllFx() }
+        if newMode != .sounds { resampleStage = nil }
         mode = newMode
     }
 
@@ -180,6 +191,10 @@ final class AppState: ObservableObject {
     }
 
     func padDown(_ index: Int, velocity: Float) {
+        if resampleStage != nil {
+            resamplePad(padIndex(index))
+            return
+        }
         let vel = velocityByPosition ? velocity : 1
         // ● armé à l'arrêt : le premier coup lance la lecture et s'enregistre sur le pas 1
         if liveRecord && !isPlaying && !samplingArmed && (mode == .sounds || mode == .play || mode == .fx) {
@@ -270,6 +285,7 @@ final class AppState: ObservableObject {
     }
 
     func previewSlice(_ pad: Int, _ slice: Int) {
+        if project.pads[pad].kind == .drum { lastVariation[pad] = slice }
         sc_trigger(core, Int32(pad), 1, 0, Int32(slice))
     }
 
@@ -287,9 +303,7 @@ final class AppState: ObservableObject {
         } else {
             sc_set_pad_bass(core, Int32(pad), nil, 0)
         }
-        cfg.slices.withUnsafeBufferPointer {
-            sc_set_pad_slices(core, Int32(pad), $0.baseAddress, Int32($0.count))
-        }
+        applySlices(pad)
         applyParams(pad)
         applyMix(pad)
     }
@@ -308,6 +322,7 @@ final class AppState: ObservableObject {
             (.grainSize, c.grainSize), (.grainDensity, c.grainDensity), (.grainSpray, c.grainSpray),
             (.grainScan, c.grainScan), (.grainSpread, c.grainSpread),
             (.loop, c.loop ? 1 : 0), (.loopStart, c.loopStart), (.loopEnd, c.loopEnd), (.holdSteps, c.holdSteps),
+            (.reverbBus, Float(c.reverbBus)), (.delayBus, Float(c.delayBus)),
         ]
         for (param, value) in values { sc_set_pad_param(core, Int32(pad), param.rawValue, value) }
         markDirty()
@@ -321,6 +336,183 @@ final class AppState: ObservableObject {
         ]
         for (param, value) in values { sc_set_global(core, param.rawValue, value) }
         markDirty()
+    }
+
+    // MARK: - Bus d'effets (onglet mix)
+
+    /// Bus dont le réglage est ouvert (appui long sur le bus).
+    struct BusRef: Identifiable, Equatable {
+        let slot: Int
+        var id: Int { slot }
+    }
+    @Published var editingBus: BusRef? = nil
+    private var irSignature: [Int: String] = [:]   // évite de recalculer une réponse inchangée
+
+    func bus(_ slot: Int) -> FxBus? { project.buses.first { $0.slot == slot } }
+
+    func applyBuses() {
+        for slot in 0..<FxBus.maxBuses {
+            if let b = bus(slot) {
+                sc_set_bus_type(core, Int32(slot), Int32(b.type.rawValue))
+                applyBusParams(slot)
+                applyBusIR(slot, immediate: true)
+            } else {
+                sc_set_bus_type(core, Int32(slot), -1)
+                irSignature[slot] = nil
+            }
+        }
+    }
+
+    func applyBusParams(_ slot: Int) {
+        guard let b = bus(slot) else { return }
+        for p in BusParam.allCases { sc_set_bus_param(core, Int32(slot), Int32(p.rawValue), b[p]) }
+    }
+
+    func setBusParam(_ slot: Int, _ p: BusParam, _ value: Float) {
+        guard let i = project.buses.firstIndex(where: { $0.slot == slot }) else { return }
+        project.buses[i][p] = value
+        sc_set_bus_param(core, Int32(slot), Int32(p.rawValue), value)
+        markDirty()
+    }
+
+    func updateBus(_ slot: Int, _ change: (inout FxBus) -> Void) {
+        guard let i = project.buses.firstIndex(where: { $0.slot == slot }) else { return }
+        change(&project.buses[i])
+        applyBusParams(slot)
+        applyBusIR(slot)
+        markDirty()
+    }
+
+    private var irWork: [Int: DispatchWorkItem] = [:]
+
+    /// Prépare la réponse impulsionnelle d'un bus de convolution (intégrée ou importée).
+    /// Pendant un réglage au doigt, le calcul attend que le curseur se pose (0,2 s).
+    func applyBusIR(_ slot: Int, immediate: Bool = false) {
+        irWork[slot]?.cancel()
+        if immediate {
+            buildBusIR(slot)
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in self?.buildBusIR(slot) }
+        irWork[slot] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+    }
+
+    private func buildBusIR(_ slot: Int) {
+        guard let b = bus(slot), b.type == .convo else {
+            if irSignature[slot] != nil { sc_set_bus_ir(core, Int32(slot), nil, nil, 0) }
+            irSignature[slot] = nil
+            return
+        }
+        let sig = "\(b.irKind)|\(b.irFile ?? "")|\(b.irLength)|\(b.irReverse)"
+        guard irSignature[slot] != sig else { return }
+        irSignature[slot] = sig
+        let sr = audio.sampleRate
+        let maxFrames = Int(4 * sr)
+        var left: [Float], right: [Float]
+        if b.irKind >= 0 {
+            left = [Float](repeating: 0, count: maxFrames)
+            right = [Float](repeating: 0, count: maxFrames)
+            let n = Int(sc_make_ir(Int32(b.irKind), 4 * max(0.05, b.irLength), sr, &left, &right, Int32(maxFrames)))
+            left.removeSubrange(n...)
+            right.removeSubrange(n...)
+        } else if let file = b.irFile,
+                  let data = try? SampleIO.load(url: samplesDir.appendingPathComponent(file), targetRate: sr) {
+            let n = min(maxFrames, max(64, Int(Float(data.frames) * max(0.05, b.irLength))))
+            left = Array(data.left.prefix(n))
+            right = Array(data.right.prefix(n))
+            // fondu de fin, puis énergie ramenée au niveau des réponses intégrées
+            let fade = min(n, Int(0.03 * sr))
+            for i in 0..<fade {
+                let g = Float(i) / Float(max(1, fade))
+                left[n - 1 - i] *= g
+                right[n - 1 - i] *= g
+            }
+            var e: Float = 0
+            for i in 0..<n { e += left[i] * left[i] + right[i] * right[i] }
+            if e > 0 {
+                let g = sqrtf(0.5 / e)
+                for i in 0..<n { left[i] *= g; right[i] *= g }
+            }
+        } else {
+            sc_set_bus_ir(core, Int32(slot), nil, nil, 0)
+            return
+        }
+        if b.irReverse && b.irKind != 7 {
+            left.reverse()
+            right.reverse()
+        }
+        sc_set_bus_ir(core, Int32(slot), left, right, Int32(left.count))
+    }
+
+    /// Ajoute un bus dans le premier emplacement libre (2 convolutions au plus : elles coûtent cher).
+    func addBus(_ type: BusType) {
+        let used = Set(project.buses.map { $0.slot })
+        guard let slot = (0..<FxBus.maxBuses).first(where: { !used.contains($0) }) else {
+            message = "8 bus au plus"
+            return
+        }
+        if type == .convo && project.buses.filter({ $0.type == .convo }).count >= 2 {
+            message = "2 convolutions au plus"
+            return
+        }
+        let n = project.buses.filter { $0.type == type }.count + 1
+        project.buses.append(FxBus(slot: slot, type: type, name: "\(type.short) \(n)"))
+        project.buses.sort { $0.slot < $1.slot }
+        applyBuses()
+        markDirty()
+        editingBus = BusRef(slot: slot)
+    }
+
+    func removeBus(_ slot: Int) {
+        guard let b = bus(slot) else { return }
+        project.buses.removeAll { $0.slot == slot }
+        // les pads qui envoyaient là passent au premier bus du même genre
+        let fallback = project.buses.first { $0.type.isReverbLike == b.type.isReverbLike }?.slot ?? slot
+        for p in project.pads.indices {
+            if project.pads[p].reverbBus == slot { project.pads[p].reverbBus = fallback }
+            if project.pads[p].delayBus == slot { project.pads[p].delayBus = fallback }
+        }
+        applyBuses()
+        for p in project.pads.indices { applyParams(p) }
+        editingBus = nil
+        markDirty()
+    }
+
+    func toggleBusMute(_ slot: Int) {
+        guard let b = bus(slot) else { return }
+        setBusParam(slot, .mute, b.muted ? 0 : 1)
+    }
+
+    /// Bus proposés pour l'envoi reverb (reverb + convolution) ou delay.
+    func sendTargets(reverb: Bool) -> [FxBus] {
+        project.buses.filter { reverb ? $0.type.isReverbLike : $0.type == .delay }
+    }
+
+    func setSendBus(pad: Int, reverb: Bool, slot: Int) {
+        if reverb { project.pads[pad].reverbBus = slot } else { project.pads[pad].delayBus = slot }
+        applyParams(pad)
+    }
+
+    /// Importe une réponse impulsionnelle (fichier audio) dans le projet.
+    func importIR(_ url: URL, slot: Int) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try SampleIO.load(url: url, targetRate: audio.sampleRate)
+            try? fm.createDirectory(at: samplesDir, withIntermediateDirectories: true)
+            let file = "ir-" + UUID().uuidString + ".caf"
+            try SampleIO.write(data, to: samplesDir.appendingPathComponent(file))
+            updateBus(slot) {
+                $0.irKind = -1
+                $0.irFile = file
+                $0.irName = url.deletingPathExtension().lastPathComponent.lowercased()
+                $0.irLength = 1
+            }
+            message = String(format: "réponse importée · %.1f s", Double(data.frames) / audio.sampleRate)
+        } catch {
+            message = "\(url.lastPathComponent) : \(error.localizedDescription)"
+        }
     }
 
     func applyPreset(_ preset: DrivePreset, pad: Int) {
@@ -338,6 +530,8 @@ final class AppState: ObservableObject {
         for p in first..<(first + Layout.padsPerBank) where p != pad {
             project.pads[p].delay = src.delay
             project.pads[p].reverb = src.reverb
+            project.pads[p].reverbBus = src.reverbBus
+            project.pads[p].delayBus = src.delayBus
             project.pads[p].driveType = src.driveType
             project.pads[p].drive = src.drive
             project.pads[p].driveTone = src.driveTone
@@ -382,7 +576,7 @@ final class AppState: ObservableObject {
 
     func setKind(_ kind: PadKind, pad: Int) {
         project.pads[pad].kind = kind
-        if kind == .drum && project.pads[pad].slices.isEmpty { rechop(pad: pad, method: .transients(0.5)) }
+        if kind == .drum && project.pads[pad].slices.isEmpty { rechop(pad: pad, method: .beats) }
         apply(pad)
     }
 
@@ -561,9 +755,95 @@ final class AppState: ObservableObject {
         return false
     }
 
+    // MARK: - Resample
+
+    enum ResampleStage: Equatable {
+        case source
+        case destination(Int)   // pad source
+    }
+
+    enum ResampleSource: String, CaseIterable, Identifiable {
+        case son, piste, pattern
+        var id: String { rawValue }
+    }
+
+    /// Appui long sur « sampler » : on passe en resample.
+    func beginResample() {
+        samplingArmed = false
+        setMode(.sounds)
+        resampleStage = resampleSource == .pattern ? .destination(selectedPad) : .source
+    }
+
+    func cancelResample() {
+        resampleStage = nil
+    }
+
+    func setResampleSource(_ src: ResampleSource) {
+        resampleSource = src
+        if src == .pattern {
+            resampleStage = .destination(selectedPad)
+        } else if case .destination = resampleStage {
+            resampleStage = .source
+        }
+    }
+
+    private func resamplePad(_ pad: Int) {
+        switch resampleStage {
+        case .source:
+            guard project.pads[pad].hasContent else {
+                message = "pad vide"
+                return
+            }
+            selectedPad = pad
+            resampleStage = .destination(pad)
+        case .destination(let src):
+            resampleStage = nil
+            bounce(from: src, to: pad)
+        case nil:
+            break
+        }
+    }
+
+    private func bounce(from src: Int, to dest: Int) {
+        let sourceCode: Int32 = resampleSource == .son ? 0 : (resampleSource == .piste ? 1 : 2)
+        let maxFrames = Int(audio.sampleRate * 60)
+        var left = [Float](repeating: 0, count: maxFrames)
+        var right = [Float](repeating: 0, count: maxFrames)
+        let n = Int(sc_bounce(core, Int32(src), sourceCode, Int32(pattern), &left, &right, Int32(maxFrames)))
+        guard n > 1000 else {
+            message = resampleSource == .son ? "rien à resampler" : "piste vide"
+            return
+        }
+        left.removeSubrange(n...)
+        right.removeSubrange(n...)
+        var peak: Float = 0
+        for i in 0..<n { peak = max(peak, abs(left[i]), abs(right[i])) }
+        guard peak > 0.0005 else {
+            message = "silence : rien à resampler"
+            return
+        }
+        let data = AudioData(left: left, right: right, sampleRate: audio.sampleRate)
+        let name: String
+        switch resampleSource {
+        case .son: name = "rs \(project.pads[src].name)"
+        case .piste: name = "rs piste \(padLabel(src).lowercased())"
+        case .pattern: name = "rs pattern \(pattern + 1)"
+        }
+        do {
+            try storeAndAssign(data, name: String(name.prefix(24)), pad: dest)
+            selectedPad = dest
+            markDirty()
+            message = String(format: "resample → %@ · %.1f s", padLabel(dest).lowercased(), Double(n) / audio.sampleRate)
+        } catch {
+            message = "échec du resample : \(error.localizedDescription)"
+            Log.write(message ?? "")
+        }
+    }
+
     // MARK: - Sampling
 
     func armSampling(_ on: Bool) {
+        resampleStage = nil
         guard on else {
             samplingArmed = false
             return
@@ -618,7 +898,11 @@ final class AppState: ObservableObject {
         loadIntoEngine(file: file, data: data)
         let kind = project.pads[pad].kind
         var cfg = PadConfig(sampleFile: file, name: name, kind: kind)
-        if kind == .drum { cfg.slices = Self.transientSlices(data.mono, sampleRate: data.sampleRate, from: 0, to: data.frames, total: data.frames, sensitivity: 0.5) }
+        if kind == .drum {
+            let (slices, bpm) = beatSlices(data.mono, sampleRate: data.sampleRate, from: 0, to: data.frames, total: data.frames)
+            cfg.slices = slices
+            cfg.chopBpm = bpm
+        }
         project.pads[pad] = cfg
         apply(pad)
         releaseUnusedSamples()
@@ -757,7 +1041,7 @@ final class AppState: ObservableObject {
 
     func makeBass(pad: Int) {
         var cfg = PadConfig(kind: .melodic)
-        cfg.bass = BassParams.presets[1]
+        cfg.bass = BassParams.presets.first { $0.preset == "hardbounce" } ?? BassParams()
         cfg.name = "basse"
         project.pads[pad] = cfg
         apply(pad)
@@ -781,7 +1065,8 @@ final class AppState: ObservableObject {
     // MARK: - Découpe (pads batterie)
 
     enum ChopMethod {
-        case transients(Float)
+        case beats              // calé sur les temps du sample
+        case transients(Float)  // aux attaques, sensibilité 0..1
         case equal(Int)
     }
 
@@ -794,6 +1079,16 @@ final class AppState: ObservableObject {
         return out.prefix(max(1, count)).map { Float(from + Int($0)) / Float(total - 1) }
     }
 
+    private func beatSlices(_ mono: [Float], sampleRate: Double, from: Int, to: Int, total: Int) -> ([Float], Float) {
+        guard to - from > 1000, total > 1 else { return ([Float(from) / Float(max(1, total - 1))], 0) }
+        let region = Array(mono[from..<min(to, mono.count)])
+        var out = [Int32](repeating: 0, count: 16)
+        var bpm: Float = 0
+        let count = Int(sc_detect_beat_slices(region, Int32(region.count), sampleRate, project.tempo,
+                                              &out, 16, &bpm))
+        return (out.prefix(max(1, count)).map { Float(from + Int($0)) / Float(total - 1) }, bpm)
+    }
+
     /// Redécoupe la zone du pad en slices (le fichier d'origine n'est pas modifié).
     func rechop(pad: Int, method: ChopMethod) {
         guard let file = project.pads[pad].sampleFile, let info = samples[file] else { return }
@@ -801,17 +1096,122 @@ final class AppState: ObservableObject {
         let total = info.frames
         let startF = Int(min(cfg.start, cfg.end) * Float(total - 1))
         let endF = Int(max(cfg.start, cfg.end) * Float(total - 1))
+        project.pads[pad].sliceEnds = []
+        project.pads[pad].chopBpm = 0
         switch method {
         case .equal(let n):
             project.pads[pad].slices = (0..<n).map { Float(startF + (endF - startF) * $0 / n) / Float(total - 1) }
         case .transients(let sensitivity):
-            guard let data = try? SampleIO.load(url: samplesDir.appendingPathComponent(file),
-                                                targetRate: audio.sampleRate) else { return }
-            project.pads[pad].slices = Self.transientSlices(data.mono, sampleRate: data.sampleRate, from: startF,
+            guard let mono = monoData(file) else { return }
+            project.pads[pad].slices = Self.transientSlices(mono, sampleRate: audio.sampleRate, from: startF,
                                                             to: endF, total: total, sensitivity: sensitivity)
+        case .beats:
+            guard let mono = monoData(file) else { return }
+            let (slices, bpm) = beatSlices(mono, sampleRate: audio.sampleRate, from: startF, to: endF, total: total)
+            project.pads[pad].slices = slices
+            project.pads[pad].chopBpm = bpm
         }
         apply(pad)
-        message = "\(project.pads[pad].slices.count) slices"
+        markDirty()
+        let n = project.pads[pad].slices.count
+        let bpm = project.pads[pad].chopBpm
+        message = bpm > 0 ? "\(n) chops · \(Int(bpm.rounded())) bpm" : "\(n) chops"
+    }
+
+    /// Audio mono du fichier (gardé en cache pour la loupe et les découpes successives).
+    private func monoData(_ file: String) -> [Float]? {
+        if let z = zoomCache, z.file == file { return z.mono }
+        guard let data = try? SampleIO.load(url: samplesDir.appendingPathComponent(file),
+                                            targetRate: audio.sampleRate) else { return nil }
+        zoomCache = ZoomCache(file: file, mono: data.mono)
+        return data.mono
+    }
+
+    // MARK: - Retouche slice par slice
+
+    func applySlices(_ pad: Int) {
+        let cfg = project.pads[pad]
+        cfg.slices.withUnsafeBufferPointer {
+            sc_set_pad_slices(core, Int32(pad), $0.baseAddress, Int32($0.count))
+        }
+        cfg.sliceEnds.withUnsafeBufferPointer {
+            sc_set_pad_slice_ends(core, Int32(pad), $0.baseAddress, Int32($0.count))
+        }
+    }
+
+    /// Dernière slice jouée sur ce pad (c'est elle qu'on retouche, comme sur le PO).
+    func lastSlice(_ pad: Int) -> Int {
+        let n = project.pads[pad].slices.count
+        return n > 0 ? min(n - 1, max(0, lastVariation[pad] % max(1, n))) : 0
+    }
+
+    /// Début et fin réels d'une slice (0..1).
+    func sliceBounds(_ pad: Int, _ k: Int) -> (Float, Float) {
+        let c = project.pads[pad]
+        guard k >= 0, k < c.slices.count else { return (0, 1) }
+        let s0 = c.slices[k]
+        var s1 = k + 1 < c.slices.count ? c.slices[k + 1] : max(c.start, c.end)
+        if k < c.sliceEnds.count, c.sliceEnds[k] > s0 { s1 = c.sliceEnds[k] }
+        return (s0, max(s0 + 0.0005, s1))
+    }
+
+    /// Déplace le début d'une slice. La slice d'avant garde sa fin.
+    func setSliceStart(_ pad: Int, _ k: Int, _ value: Float) {
+        var c = project.pads[pad]
+        guard k >= 0, k < c.slices.count else { return }
+        let (_, end) = sliceBounds(pad, k)
+        if c.sliceEnds.count < c.slices.count {
+            c.sliceEnds += [Float](repeating: 0, count: c.slices.count - c.sliceEnds.count)
+        }
+        // la fin de la slice k devient explicite, et celle de la slice d'avant aussi
+        c.sliceEnds[k] = end
+        if k > 0 && c.sliceEnds[k - 1] <= 0 { c.sliceEnds[k - 1] = c.slices[k] }
+        c.slices[k] = min(max(0, value), end - 0.0005)
+        project.pads[pad] = c
+        applySlices(pad)
+        markDirty()
+    }
+
+    func setSliceEnd(_ pad: Int, _ k: Int, _ value: Float) {
+        var c = project.pads[pad]
+        guard k >= 0, k < c.slices.count else { return }
+        if c.sliceEnds.count < c.slices.count {
+            c.sliceEnds += [Float](repeating: 0, count: c.slices.count - c.sliceEnds.count)
+        }
+        c.sliceEnds[k] = min(1, max(value, c.slices[k] + 0.0005))
+        project.pads[pad] = c
+        applySlices(pad)
+        markDirty()
+    }
+
+    /// Remet la slice comme la découpe l'avait posée (fin = début de la suivante).
+    func resetSliceEnd(_ pad: Int, _ k: Int) {
+        guard k < project.pads[pad].sliceEnds.count else { return }
+        project.pads[pad].sliceEnds[k] = 0
+        applySlices(pad)
+        markDirty()
+    }
+
+    /// Durée du fichier du pad en frames (pour les réglages au ms près).
+    func sampleFrames(_ pad: Int) -> Int {
+        guard let file = project.pads[pad].sampleFile else { return 0 }
+        return samples[file]?.frames ?? 0
+    }
+
+    /// Crêtes d'une partie du sample (loupe), lo..hi en 0..1.
+    func zoomPeaks(_ pad: Int, from lo: Float, to hi: Float, bins: Int = 300) -> [Float] {
+        guard let file = project.pads[pad].sampleFile, let mono = monoData(file), mono.count > 1, hi > lo else { return [] }
+        let a = Int(lo * Float(mono.count - 1)), b = max(a + 1, Int(hi * Float(mono.count - 1)))
+        var out = [Float](repeating: 0, count: bins)
+        for k in 0..<bins {
+            let s = a + (b - a) * k / bins, e = max(s + 1, a + (b - a) * (k + 1) / bins)
+            var m: Float = 0
+            var i = s
+            while i < min(e, mono.count) { m = max(m, abs(mono[i])); i += 1 }
+            out[k] = m
+        }
+        let peak = out.max() ?? 0
+        return peak > 0 ? out.map { $0 / peak } : out
     }
 
     // MARK: - Sauvegarde
@@ -856,7 +1256,7 @@ final class AppState: ObservableObject {
     }
 
     private func deleteOrphanFiles() {
-        let used = Set(project.pads.compactMap { $0.sampleFile })
+        let used = Set(project.pads.compactMap { $0.sampleFile } + project.buses.compactMap { $0.irFile })
         guard let files = try? fm.contentsOfDirectory(atPath: samplesDir.path) else { return }
         for file in files where file.hasSuffix(".caf") && !used.contains(file) {
             try? fm.removeItem(at: samplesDir.appendingPathComponent(file))
@@ -904,6 +1304,7 @@ final class AppState: ObservableObject {
         sc_set_swing(core, project.swing)
         sc_set_global_pitch(core, project.transpose)
         applyGlobals()
+        applyBuses()
         applyChain()
         dirty = false
     }
@@ -926,6 +1327,7 @@ final class AppState: ObservableObject {
         sc_set_swing(core, project.swing)
         sc_set_global_pitch(core, 0)
         applyGlobals()
+        applyBuses()
         applyChain()
         pattern = 0
         page = 0

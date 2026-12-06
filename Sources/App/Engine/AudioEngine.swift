@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 /// Relie AVAudioEngine au moteur C++.
 /// Le bloc de rendu tourne sur le thread audio et ne fait qu'appeler sc_render.
@@ -65,11 +66,50 @@ final class AudioEngine {
     func start() {
         guard !engine.isRunning else { return }
         do {
+            try AVAudioSession.sharedInstance().setActive(true)
             engine.prepare()
             try engine.start()
+            lastError = nil
         } catch {
             lastError = "Moteur audio : \(error.localizedDescription)"
             Log.write(lastError ?? "")
+        }
+    }
+
+    /// Reconstruit le graphe audio (après une réinitialisation des services média ou un moteur muet).
+    func rebuild() {
+        Log.write("Reconstruction du graphe audio")
+        if isTapping {
+            engine.inputNode.removeTap(onBus: 0)
+            isTapping = false
+        }
+        engine.stop()
+        if let node = sourceNode {
+            engine.disconnectNodeOutput(node)
+            engine.detach(node)
+            engine.attach(node)
+            let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+        }
+        inputPrepared = false
+        start()
+    }
+
+    /// Retour au premier plan : on réactive la session et on relance le moteur s'il s'est arrêté
+    /// (autre appli qui a pris l'audio, appel, mise en veille…).
+    func resume() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playAndRecord, mode: .default,
+                                    options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            try session.setActive(true)
+        } catch {
+            Log.write("Réactivation de la session : \(error.localizedDescription)")
+        }
+        if !engine.isRunning {
+            Log.write("Moteur arrêté au retour dans l'appli, redémarrage")
+            start()
+            if !engine.isRunning { rebuild() }
         }
     }
 
@@ -79,9 +119,23 @@ final class AudioEngine {
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification,
                                             object: nil, queue: .main) { [weak self] note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-            try? AVAudioSession.sharedInstance().setActive(true)
-            self?.start()
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            if type == .began {
+                Log.write("Audio interrompu par le système")
+            } else {
+                self?.resume()
+            }
+        })
+        // iOS ne prévient pas toujours de la fin d'une interruption (autre appli qui a joué du son) :
+        // on vérifie à chaque retour au premier plan.
+        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            self?.resume()
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                            object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.engine.isRunning else { return }
+            self.start()
         })
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange,
                                             object: engine, queue: .main) { [weak self] _ in
@@ -91,7 +145,7 @@ final class AudioEngine {
         observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification,
                                             object: nil, queue: .main) { [weak self] _ in
             Log.write("Services média réinitialisés")
-            self?.start()
+            self?.rebuild()
         })
     }
 

@@ -26,6 +26,11 @@ struct ContentView: View {
             PadEditorView(pad: state.selectedPad)
                 .environmentObject(state)
         }
+        .sheet(item: $state.editingBus) { ref in
+            BusEditorView(slot: ref.slot)
+                .environmentObject(state)
+                .presentationBackground(Theme.background)
+        }
         .sheet(item: $state.editingStep) { ref in
             StepEditorView(ref: ref)
                 .environmentObject(state)

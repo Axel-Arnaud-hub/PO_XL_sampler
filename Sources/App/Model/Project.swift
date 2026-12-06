@@ -15,6 +15,77 @@ enum PadParam: Int32 {
     case scDepth, scLength, scCurve, scMask
     case mode, speed, sync, grainSize, grainDensity, grainSpray, grainScan, grainSpread
     case loop, loopStart, loopEnd, holdSteps
+    case reverbBus, delayBus
+}
+
+/// Type d'un bus d'effets (SC_BUS_*).
+enum BusType: Int, Codable, CaseIterable, Identifiable {
+    case reverb = 0, convo = 1, delay = 2
+    var id: Int { rawValue }
+    var short: String {
+        switch self {
+        case .reverb: return "rev"
+        case .convo: return "conv"
+        case .delay: return "dly"
+        }
+    }
+    var title: String {
+        switch self {
+        case .reverb: return "reverb"
+        case .convo: return "convolution"
+        case .delay: return "delay"
+        }
+    }
+    /// Les envois « reverb » vont aux bus reverb et convolution.
+    var isReverbLike: Bool { self != .delay }
+}
+
+/// Réglages d'un bus, dans l'ordre de SC_BUS_* côté C++.
+enum BusParam: Int, CaseIterable {
+    case level = 0, lowcut, highcut, width, duck, predelay, size, decay, damp, diffusion, mod, freeze
+    case time, timeMs, sync, feedback, pingpong, drive, mute
+}
+
+/// Réponses impulsionnelles intégrées (sc_make_ir).
+let irNames = ["pièce", "hall", "plate", "cathédrale", "ressort", "tôle", "lo-fi", "inversée"]
+
+/// Bus d'effets du mix. slot = emplacement dans le moteur (0..7).
+struct FxBus: Codable, Identifiable, Equatable {
+    var slot: Int
+    var name: String
+    var type: BusType
+    var values: [Float]
+    var irKind = 1              // réponse intégrée, -1 = fichier importé
+    var irFile: String?         // fichier de la réponse importée (dossier Samples du projet)
+    var irName: String?
+    var irLength: Float = 0.6   // fraction de 4 s (intégrées) ou du fichier
+    var irReverse = false
+
+    var id: Int { slot }
+
+    static let maxBuses = 8   // SC_NUM_BUSES
+
+    static let defaults: [Float] = [1, 120, 12000, 1, 0, 20, 0.5, 2.4, 0.35, 0.7, 0.3, 0,
+                                    3, 375, 1, 0.4, 1, 0.2, 0]
+
+    init(slot: Int, type: BusType, name: String) {
+        self.slot = slot
+        self.type = type
+        self.name = name
+        values = Self.defaults
+        if type == .convo { values[BusParam.predelay.rawValue] = 0; values[BusParam.lowcut.rawValue] = 80 }
+        if type == .delay { values[BusParam.lowcut.rawValue] = 150; values[BusParam.highcut.rawValue] = 7000 }
+    }
+
+    subscript(_ p: BusParam) -> Float {
+        get { p.rawValue < values.count ? values[p.rawValue] : Self.defaults[p.rawValue] }
+        set {
+            while values.count < Self.defaults.count { values.append(Self.defaults[values.count]) }
+            values[p.rawValue] = newValue
+        }
+    }
+
+    var muted: Bool { self[.mute] > 0.5 }
 }
 
 /// Mode de lecture d'un sample (SC_P_MODE).
@@ -144,6 +215,10 @@ struct PadConfig: Codable, Equatable {
     var loopEnd: Float = 1
     var holdSteps: Float = 0    // 0 = tant que le pad est tenu
     var slices: [Float] = []   // débuts des slices (0..1), pads batterie
+    var reverbBus = 0           // bus qui reçoit l'envoi reverb
+    var delayBus = 1            // bus qui reçoit l'envoi delay
+    var sliceEnds: [Float] = [] // fin retouchée de chaque slice (0 = jusqu'à la suivante)
+    var chopBpm: Float = 0      // tempo trouvé par la découpe calée sur les temps
     // effets d'insert
     var delay: Float = 0
     var driveType = 0
@@ -209,6 +284,10 @@ struct PadConfig: Codable, Equatable {
         loopEnd = try c.decodeIfPresent(Float.self, forKey: .loopEnd) ?? d.loopEnd
         holdSteps = try c.decodeIfPresent(Float.self, forKey: .holdSteps) ?? d.holdSteps
         slices = try c.decodeIfPresent([Float].self, forKey: .slices) ?? []
+        sliceEnds = try c.decodeIfPresent([Float].self, forKey: .sliceEnds) ?? []
+        reverbBus = try c.decodeIfPresent(Int.self, forKey: .reverbBus) ?? d.reverbBus
+        delayBus = try c.decodeIfPresent(Int.self, forKey: .delayBus) ?? d.delayBus
+        chopBpm = try c.decodeIfPresent(Float.self, forKey: .chopBpm) ?? 0
         delay = try c.decodeIfPresent(Float.self, forKey: .delay) ?? d.delay
         driveType = try c.decodeIfPresent(Int.self, forKey: .driveType) ?? d.driveType
         drive = try c.decodeIfPresent(Float.self, forKey: .drive) ?? d.drive
@@ -257,6 +336,7 @@ struct Project: Codable {
     var chain: [Int] = []
     var trackLengths: [[Int]] = []      // [pattern][pad], vide = 16 partout
     var fxAutomation: [[Int]] = []      // [pattern][pas] masque des effets enregistrés
+    var buses: [FxBus] = [FxBus(slot: 0, type: .reverb, name: "rev 1"), FxBus(slot: 1, type: .delay, name: "dly 1")]
 
     init() {}
 
@@ -286,5 +366,19 @@ struct Project: Codable {
         chain = try c.decodeIfPresent([Int].self, forKey: .chain) ?? []
         trackLengths = (try? c.decodeIfPresent([[Int]].self, forKey: .trackLengths)) ?? []
         fxAutomation = (try? c.decodeIfPresent([[Int]].self, forKey: .fxAutomation)) ?? []
+        if let saved = try? c.decodeIfPresent([FxBus].self, forKey: .buses) {
+            buses = saved
+        } else {
+            // ancien projet : la reverb et le delay globaux deviennent les deux bus par défaut
+            var rev = FxBus(slot: 0, type: .reverb, name: "rev 1")
+            rev[.decay] = reverbDecay
+            rev[.damp] = reverbDamp
+            var dly = FxBus(slot: 1, type: .delay, name: "dly 1")
+            dly[.time] = delaySteps
+            dly[.feedback] = delayFeedback
+            dly[.highcut] = 500 * powf(36, delayTone)
+            dly[.pingpong] = delayPingPong ? 1 : 0
+            buses = [rev, dly]
+        }
     }
 }

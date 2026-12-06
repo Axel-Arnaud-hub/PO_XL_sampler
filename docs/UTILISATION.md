@@ -21,7 +21,7 @@ Comme sur le PO-33, les pads 1 à 8 de chaque banque sont mélodiques et les pad
 est découpé tout de suite à chaque attaque : en mode **jouer**, chaque pad
 joue un de ces morceaux. Un son mélodique se joue en gamme sur les 16 pads.
 Tu peux changer le type d'un pad dans **éditer**, et y redécouper le son
-(aux attaques, en 8 ou 16 parts égales).
+(sur les temps, aux attaques, en 8 ou 16 parts égales).
 
 ## Sampler en moins de 10 secondes
 
@@ -113,6 +113,8 @@ B3K, alterne la tonique et son octave dans le séquenceur. Guide détaillé :
   la lecture et tombe sur le pas 1.
 - Mode fx : les effets tenus s'enregistrent et rejouent à chaque tour.
   « no fx » (maintenir) coupe tout et efface les effets des pas touchés.
+- fx « reverse » (comme le PO-33) : chaque son déclenché pendant qu'il est
+  tenu (ou enregistré sur le pas) joue à l'envers ; le rythme ne bouge pas.
 - ■ (à côté de ▶) : arrête la lecture et coupe tous les sons.
 
 ## Polyphonie d'un pad
@@ -129,10 +131,11 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
 - DA « Terminal » : noir, cadres fins, angles droits, tout en mono, une seule couleur d'accent. Réglages > Apparence > Thème : sombre, clair (blanc cassé beige) ou auto.
 
 - L'icône de l'appli est ton image avec le bonhomme au centre.
-- Le petit bonhomme de la barre du haut danse sur les temps quand le séquenceur
-  tourne, place parfois un pas spécial (pirouette, headbang, robot, grand écart)
-  et saute sur les grosses crêtes. Au-dessus de 160 BPM, il passe au hakken.
-  À l'arrêt, il cligne des yeux.
+- La mascotte de la barre du haut est un danseur en pixels (écran façon PO,
+  casque et pantalon large). Il danse sur le tempo du séquenceur et change de
+  pas toutes les 2 mesures (groove, shuffle, mains en l'air), avec parfois un pas
+  spécial (headbang, robot, saut). Au-dessus de 160 BPM, il passe au hakken.
+  Un tap dessus lance un pas spécial. À l'arrêt, il respire tranquillement.
 - Retour haptique au contact d'un pad, plus fort quand tu tapes vers le haut du
   pad (vélocité). Se coupe dans Réglages > Jeu.
 
@@ -179,6 +182,85 @@ Le projet (Documents/Projets/…) se sauvegarde tout seul quelques secondes apr�
 et quand l'app passe en arrière-plan. Les samples (CAF 32 bits flottants) et le
 fichier `journal.txt` sont visibles dans Fichiers > Sur mon iPhone > Sampler.
 Si quelque chose plante, envoie-moi le contenu de `journal.txt`.
+
+## Découpe (chop)
+
+- **temps** (par défaut) : trouve le tempo du sample (le tempo du projet sert
+  d'indice), pose une grille de temps, croches ou doubles croches selon la
+  longueur (16 chops max), puis cale chaque coupe sur le coup réel le plus
+  proche. Là où il n'y a pas de coup, la coupe reste pile sur la grille.
+- **attaques** : coupe sur les coups les plus forts, où qu'ils tombent. La
+  sensibilité règle combien de petits coups sont retenus.
+- **8 / 16** : parts égales.
+
+Retouche (comme sur le PO) : sous la découpe, `chop ‹ 03 ›` choisit la
+slice (par défaut la dernière jouée). La loupe montre la slice : glisse le
+trait blanc (début) ou le trait de couleur (fin). `◂ ▸` déplacent d'1 ms.
+La slice est rejouée quand tu lâches.
+
+## Resample
+
+Appui long sur **sampler** (ça vibre) : le bouton passe en **resample**.
+1. Choisis la source en haut : `son` (un coup du pad, avec ses effets et ses
+   queues de reverb/delay), `piste` (la séquence du pad dans le pattern, une
+   boucle exacte), `pattern` (tout le pattern, avec les fx punch-in enregistrés).
+2. `son` / `piste` : touche le pad source. `pattern` : pas besoin.
+3. Touche le pad de destination (tu peux changer de banque entre les deux).
+
+Le rendu se fait hors temps réel : instantané, la lecture n'est pas coupée.
+Une boucle est rendue deux fois et on garde la seconde, donc les queues de la
+fin retombent au début et la boucle s'enchaîne sans trou. Tap sur
+« resample » pour annuler.
+
+## Bus d'effets (onglet mix)
+
+Chaque pad a deux envois (éditer > fx > envois) : **reverb** et **delay**,
+chacun avec son bus de destination (`→ rev 1 ▾`).
+
+Dans l'onglet **mix**, la ligne `bus` montre les bus du projet :
+- tap : muet / actif ;
+- appui long : réglages du bus ;
+- `+` : nouveau bus (reverb, convolution ou delay), 8 au plus dont 2 convolutions.
+
+Réglages :
+- **reverb** : taille, durée, pré-délai, amorti, diffusion, modulation, gel
+  (la queue tient à l'infini) ;
+- **convolution** : réponse intégrée (pièce, hall, plate, cathédrale,
+  ressort, tôle, lo-fi, inversée) ou **importée** (n'importe quel fichier
+  audio : vraie salle, ampli, objet tapé…), longueur, inversée, pré-délai ;
+- **delay** : synchro (1/32 à 1 mesure, pointé, triolet) ou en ms,
+  réinjection (au-delà de 100 % ça s'emballe, la saturation le retient),
+  ping-pong, wow (bande qui flotte), saturation ;
+- pour tous : retour, coupe-bas, coupe-haut (dans la boucle pour le delay),
+  largeur stéréo, ducking (le retour se creuse quand le son envoyé joue).
+
+Les anciens projets gardent leur réglage : la reverb et le delay globaux
+deviennent « rev 1 » et « dly 1 ».
+
+## Synthé de basse v2
+
+Pad en mode basse > éditer. 13 presets : acid, donk, hardbounce, B3K, reese,
+hoover, 808 dive, house, gabber, wobble, reverse, electroclash, lofi.
+
+- **oscillateurs** : scie, carré (largeur réglable), sinus, triangle ;
+  unisson 1 à 7 voix ; 2e oscillateur (octave, niveau, désaccord) ; bruit.
+- **sub** : sinus propre ajouté après la saturation (fondamentale ou −1 oct) ;
+  coupe-bas du corps pour laisser la place au sub.
+- **filtre** : ladder 24 dB, 303 (diode), 12 dB, passe-bande ; enveloppe,
+  suivi clavier, accent (vélocité > 80 % : plus de filtre et de résonance).
+- **hauteur** : rebond (vers le haut ou le bas), plongée (808 qui descend),
+  glissando (quand deux notes se chevauchent, la seconde glisse).
+- **saturation** : lampe, dure, fuzz, + repli d'onde.
+- **lfo** : filtre, hauteur, volume ou largeur ; synchro au tempo (en pas) ou libre.
+- **caractère** : dérive analogique (désaccord et filtre qui bougent un peu).
+
+Les anciens réglages de basse sont relus tels quels (le son passe par les
+nouveaux filtres).
+
+## Son au retour dans l'appli
+
+Le moteur audio se relance seul au retour dans l'appli, après un appel, un
+changement de sortie (casque, Bluetooth) ou une réinitialisation du système.
 
 ## Pas encore dans cette version
 

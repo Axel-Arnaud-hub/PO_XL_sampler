@@ -229,16 +229,22 @@ struct PadEditorView: View {
 
     private var chopSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("découpe · \(cfg.slices.count) chops").font(Theme.mono(12, .semibold)).foregroundStyle(Theme.text)
+            Text(cfg.chopBpm > 0 ? "découpe · \(cfg.slices.count) chops · \(Int(cfg.chopBpm.rounded())) bpm"
+                                 : "découpe · \(cfg.slices.count) chops")
+                .font(Theme.mono(12, .semibold)).foregroundStyle(Theme.text)
             HStack(spacing: 6) {
-                PillButton(title: "aux attaques", accent: accent) {
+                PillButton(title: "temps", accent: accent) { state.rechop(pad: pad, method: .beats) }
+                PillButton(title: "attaques", accent: accent) {
                     state.rechop(pad: pad, method: .transients(sensitivity))
                 }
-                PillButton(title: "8 égaux", accent: accent) { state.rechop(pad: pad, method: .equal(8)) }
-                PillButton(title: "16 égaux", accent: accent) { state.rechop(pad: pad, method: .equal(16)) }
+                PillButton(title: "8", accent: accent) { state.rechop(pad: pad, method: .equal(8)) }
+                PillButton(title: "16", accent: accent) { state.rechop(pad: pad, method: .equal(16)) }
             }
             ParamSlider(title: "sensibilité", value: $sensitivity, range: 0...1) { v in
                 String(format: "%.0f %%", v * 100)
+            }
+            if !cfg.slices.isEmpty {
+                SliceEditorView(pad: pad, accent: accent)
             }
         }
     }

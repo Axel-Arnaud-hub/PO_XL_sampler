@@ -40,8 +40,30 @@ struct ContextBarView: View {
                 BankPicker()
                 Spacer()
             }
-            selectedTitle
-            caption(state.samplingArmed ? "> maintiens un pad" : "1-8 mélo · 9-16 batt")
+            if let stage = state.resampleStage {
+                HStack(spacing: 6) {
+                    ForEach(AppState.ResampleSource.allCases) { src in
+                        PillButton(title: src.rawValue, on: state.resampleSource == src, accent: accent) {
+                            state.setResampleSource(src)
+                        }
+                    }
+                    Spacer()
+                }
+                caption(resampleCaption(stage))
+            } else {
+                selectedTitle
+                caption(state.samplingArmed ? "> maintiens un pad" : "1-8 mélo · 9-16 batt")
+            }
+        }
+    }
+
+    private func resampleCaption(_ stage: AppState.ResampleStage) -> String {
+        switch stage {
+        case .source: return "> source : touche un pad"
+        case .destination(let src):
+            let what = state.resampleSource == .pattern ? "pattern \(state.pattern + 1)"
+                                                         : state.padLabel(src).lowercased()
+            return "> \(what) → touche la destination"
         }
     }
 
@@ -120,8 +142,47 @@ struct ContextBarView: View {
                 PillButton(title: "solo", on: state.soloMode, accent: accent) { state.soloMode.toggle() }
                 PillButton(title: "unmute", accent: accent) { state.clearMutes() }
             }
+            busRow
             ScopeView()
                 .frame(height: 50)
+        }
+    }
+
+    /// Bus d'effets : tap = muet, appui long = réglages, + = nouveau bus.
+    private var busRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Text("bus").font(Theme.mono(11)).foregroundStyle(Theme.dim)
+                ForEach(state.project.buses) { b in
+                    Text(b.name)
+                        .font(Theme.mono(11, .medium))
+                        .strikethrough(b.muted)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .foregroundStyle(b.muted ? Theme.dim : Theme.onAccent)
+                        .background(b.muted ? Theme.background : accent)
+                        .overlay(Rectangle().stroke(b.muted ? Theme.lineStrong : accent, lineWidth: 1))
+                        .contentShape(Rectangle())
+                        .onTapGesture { state.toggleBusMute(b.slot) }
+                        .onLongPressGesture(minimumDuration: 0.4) {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            state.editingBus = AppState.BusRef(slot: b.slot)
+                        }
+                }
+                if state.project.buses.count < FxBus.maxBuses {
+                    Menu {
+                        ForEach(BusType.allCases) { t in
+                            Button(t.title) { state.addBus(t) }
+                        }
+                    } label: {
+                        Text("+")
+                            .font(Theme.mono(13, .semibold))
+                            .frame(width: 32, height: 28)
+                            .foregroundStyle(Theme.text)
+                            .overlay(Rectangle().stroke(Theme.lineStrong, lineWidth: 1))
+                    }
+                }
+            }
         }
     }
 

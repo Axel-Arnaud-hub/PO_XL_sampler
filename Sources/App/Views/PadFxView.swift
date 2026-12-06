@@ -111,11 +111,31 @@ struct PadFxView: View {
     private var sendsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             header("envois", on: cfg.reverb > 0 || cfg.delay > 0)
-            ParamSlider(title: "reverb", value: bind(\.reverb), range: 0...1) { v in
+            sendRow(reverb: true)
+            sendRow(reverb: false)
+        }
+    }
+
+    /// Potard d'envoi + choix du bus qui le reçoit.
+    private func sendRow(reverb: Bool) -> some View {
+        let targets = state.sendTargets(reverb: reverb)
+        let current = reverb ? cfg.reverbBus : cfg.delayBus
+        let name = state.bus(current)?.name ?? "—"
+        return HStack(alignment: .bottom, spacing: 8) {
+            ParamSlider(title: reverb ? "reverb" : "delay", value: bind(reverb ? \.reverb : \.delay), range: 0...1) { v in
                 String(format: "%.0f %%", v * 100)
             }
-            ParamSlider(title: "delay", value: bind(\.delay), range: 0...1) { v in
-                String(format: "%.0f %%", v * 100)
+            Menu {
+                ForEach(targets) { b in
+                    Button(b.name) { state.setSendBus(pad: pad, reverb: reverb, slot: b.slot) }
+                }
+            } label: {
+                Text("→ \(name) ▾")
+                    .font(Theme.mono(11, .medium))
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .overlay(Rectangle().stroke(Theme.lineStrong, lineWidth: 1))
             }
         }
     }

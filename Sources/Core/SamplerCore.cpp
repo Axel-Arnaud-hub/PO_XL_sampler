@@ -3,6 +3,7 @@
 // Les échanges avec l'interface passent par des atomiques et une file sans verrou.
 #include "SamplerCore.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -12,6 +13,7 @@
 
 #include "BassSynth.hpp"
 #include "DSP.hpp"
+#include "Buses.hpp"
 
 using dsp::clampf;
 
@@ -45,7 +47,8 @@ struct PadParams {
                                             0.0f, 4.0f, 0.5f, 4369.0f,  // sidechain : profondeur, durée, courbe, pas 1-5-9-13
                                             0.0f, 1.0f, 0.0f,           // mode, vitesse, sync
                                             80.0f, 4.0f, 0.05f, 0.5f, 0.2f,  // grain : taille, densité, dispersion, scan, spread
-                                            0.0f, 0.0f, 1.0f, 0.0f};    // boucle : on, début, fin, durée (tenu)
+                                            0.0f, 0.0f, 1.0f, 0.0f,     // boucle : on, début, fin, durée (tenu)
+                                            0.0f, 1.0f};                // bus reverb, bus delay
         for (int i = 0; i < SC_P_COUNT; ++i) v[i].store(defaults[i], std::memory_order_relaxed);
     }
     float get(int p) const { return v[p].load(std::memory_order_relaxed); }
@@ -120,13 +123,39 @@ inline float sidechainGain(float x, float depth, float curve, float attackFrac) 
 
 }  // namespace
 
+// Traitement d'un bus : un seul des trois moteurs est alloué, selon le type.
+struct BusDSP {
+    int type = SC_BUS_OFF;
+    dsp::FDNReverb rev;
+    dsp::TapeDelay dly;
+    dsp::Convolver conv;
+    std::vector<float> pre;  // pré-délai de la convolution
+    int preW = 0;
+    dsp::SVF lcL, lcR, hcL, hcR;
+    float lastLow = -1, lastHigh = -1;
+    float duckEnv = 0, level = 1, width = 1;
+    std::vector<float> mono, wl, wr;
+    BusDSP(int t, float sr) : type(t) {
+        if (t == SC_BUS_REVERB) rev.init(sr);
+        if (t == SC_BUS_DELAY) dly.init(sr);
+        if (t == SC_BUS_CONVO) {
+            conv.init(SC_MAX_IR_FRAMES);
+            pre.assign(static_cast<size_t>(0.3f * sr) + 4, 0.0f);
+        }
+        mono.assign(1024, 0.0f);
+        wl.assign(1024, 0.0f);
+        wr.assign(1024, 0.0f);
+    }
+};
+
 struct SamplerCore {
     float sr;
 
     // --- samples
     std::array<std::atomic<SampleBuffer *>, SC_MAX_SAMPLES> samples{};
     struct Retired {
-        SampleBuffer *buf;
+        void *buf;
+        void (*del)(void *);
         uint64_t stamp;
     };
     std::array<Retired, kRetired> retired{};
@@ -141,6 +170,7 @@ struct SamplerCore {
     std::array<std::atomic<int>, SC_NUM_PADS> padKind{};  // 0 mélodique, 1 batterie
     std::array<std::array<std::atomic<float>, SC_MAX_SLICES>, SC_NUM_PADS> sliceStart{};
     std::array<std::atomic<int>, SC_NUM_PADS> sliceCount{};
+    std::array<std::array<std::atomic<float>, SC_MAX_SLICES>, SC_NUM_PADS> sliceEnd{};  // 0 = jusqu'à la slice suivante
     std::atomic<float> globalPitch{0.0f};
     std::array<std::atomic<int>, SC_NUM_PADS> padBass{};
     std::array<std::atomic<int>, SC_NUM_PADS> padPoly{};        // voix max par pad (1 = mono)
@@ -152,6 +182,13 @@ struct SamplerCore {
     std::array<bool, SC_NUM_PADS> padUsed{};
     std::array<PadFx, SC_NUM_PADS> padFx{};
     std::vector<float> mixL, mixR, revInL, revInR, dlyInL, dlyInR, clickBuf;
+    std::vector<float> busInL, busInR;  // SC_NUM_BUSES * kMaxBlock
+    std::array<std::atomic<int>, SC_NUM_BUSES> busType{};
+    std::array<std::array<std::atomic<float>, SC_BUS_COUNT>, SC_NUM_BUSES> busParams{};
+    std::array<std::atomic<BusDSP *>, SC_NUM_BUSES> busDsp{};
+    std::array<std::atomic<dsp::ConvIR *>, SC_NUM_BUSES> busIr{};
+    std::array<std::atomic<float>, SC_NUM_BUSES> busPeak{};
+    std::array<bool, SC_NUM_BUSES> busUsed{};
     std::array<std::pair<int, int>, kMaxBlockSteps> blockSteps{};
     int blockStepCount = 0;
     std::array<std::atomic<float>, SC_G_COUNT> globals{};
@@ -171,6 +208,7 @@ struct SamplerCore {
     // --- voix
     std::array<Voice, kVoices> voices{};
     uint32_t ageCounter = 0;
+    uint32_t bassSeed = 1;
     std::array<std::atomic<uint32_t>, SC_NUM_BANKS> activeMask{};
 
     // --- séquenceur
@@ -264,6 +302,8 @@ struct SamplerCore {
         for (auto &c : sliceCount) c.store(0);
         for (auto &pad : sliceStart)
             for (auto &x : pad) x.store(0.0f);
+        for (auto &pad : sliceEnd)
+            for (auto &x : pad) x.store(0.0f);
         for (int i = 0; i < kScopeBins; ++i) {
             scopeMin[i].store(0);
             scopeMax[i].store(0);
@@ -286,6 +326,21 @@ struct SamplerCore {
         padBufL.assign(SC_NUM_PADS * kMaxBlock, 0.0f);
         padBufR.assign(SC_NUM_PADS * kMaxBlock, 0.0f);
         for (auto *b : {&mixL, &mixR, &revInL, &revInR, &dlyInL, &dlyInR, &clickBuf}) b->assign(kMaxBlock, 0.0f);
+        busInL.assign(SC_NUM_BUSES * kMaxBlock, 0.0f);
+        busInR.assign(SC_NUM_BUSES * kMaxBlock, 0.0f);
+        for (int b = 0; b < SC_NUM_BUSES; ++b) {
+            busType[b].store(SC_BUS_OFF);
+            busDsp[b].store(nullptr);
+            busIr[b].store(nullptr);
+            busPeak[b].store(0);
+            busUsed[b] = false;
+            defaultBusParams(b);
+        }
+        // par défaut : bus 0 = reverb, bus 1 = delay
+        busType[0].store(SC_BUS_REVERB);
+        busDsp[0].store(new BusDSP(SC_BUS_REVERB, sr));
+        busType[1].store(SC_BUS_DELAY);
+        busDsp[1].store(new BusDSP(SC_BUS_DELAY, sr));
         padUsed.fill(false);
         for (auto &f : padFx) {
             f.dcL.set(sr);
@@ -293,7 +348,6 @@ struct SamplerCore {
         }
         const float gdefaults[SC_G_COUNT] = {2.4f, 0.35f, 3.0f, 0.4f, 0.6f, 1.0f};
         for (int i = 0; i < SC_G_COUNT; ++i) globals[i].store(gdefaults[i]);
-        delay.init(sr);
 
         capSize = static_cast<int>(sr * 4.0f);
         capL.assign(capSize, 0.0f);
@@ -314,9 +368,113 @@ struct SamplerCore {
         smooth = 1.0f / (0.005f * sr);
     }
 
+    bool ownsSamples = true;  // false pour une copie de rendu hors temps réel (resample)
+
     ~SamplerCore() {
-        for (auto &s : samples) delete s.load();
-        for (int i = 0; i < retiredCount; ++i) delete retired[i].buf;
+        if (ownsSamples) {
+            for (auto &s : samples) delete s.load();
+            for (auto &ir : busIr) delete ir.load();
+        }
+        for (auto &d : busDsp) delete d.load();
+        for (int i = 0; i < retiredCount; ++i) retired[i].del(retired[i].buf);
+    }
+
+    void defaultBusParams(int b) {
+        const float d[SC_BUS_COUNT] = {
+            1.0f, 120.0f, 12000.0f, 1.0f, 0.0f,  // niveau, coupe-bas, coupe-haut, largeur, ducking
+            20.0f, 0.5f, 2.4f, 0.35f, 0.7f,      // pré-délai, taille, durée, amortissement, diffusion
+            0.3f, 0.0f,                          // modulation, gel
+            3.0f, 375.0f, 1.0f, 0.4f, 1.0f,      // pas, ms, synchro, réinjection, ping-pong
+            0.2f, 0.0f};                         // saturation, muet
+        for (int i = 0; i < SC_BUS_COUNT; ++i) busParams[b][i].store(d[i], std::memory_order_relaxed);
+    }
+
+    // Bus : envois de tous les pads → reverb / delay / convolution → ajouté au mix
+    void processBuses(int frames, double sps) {
+        for (int b = 0; b < SC_NUM_BUSES; ++b) {
+            float *inL = &busInL[b * kMaxBlock], *inR = &busInR[b * kMaxBlock];
+            BusDSP *d = busDsp[b].load(std::memory_order_acquire);
+            const int type = busType[b].load(std::memory_order_relaxed);
+            if (!d || d->type != type || type == SC_BUS_OFF) {
+                for (int n = 0; n < frames; ++n) inL[n] = inR[n] = 0;
+                continue;
+            }
+            auto P = [&](int k) { return busParams[b][k].load(std::memory_order_relaxed); };
+            const float low = clampf(P(SC_BUS_LOWCUT), 20.0f, 2000.0f), high = clampf(P(SC_BUS_HIGHCUT), 500.0f, 20000.0f);
+            if (low != d->lastLow || high != d->lastHigh) {
+                d->lastLow = low;
+                d->lastHigh = high;
+                d->lcL.set(low, 0.707f, sr);
+                d->lcR.set(low, 0.707f, sr);
+                d->hcL.set(high, 0.707f, sr);
+                d->hcR.set(high, 0.707f, sr);
+                if (type == SC_BUS_DELAY) d->dly.setFilters(low, high);
+            }
+            const float levelT = P(SC_BUS_MUTE) > 0.5f ? 0.0f : clampf(P(SC_BUS_LEVEL), 0.0f, 1.5f);
+            const float widthT = clampf(P(SC_BUS_WIDTH), 0.0f, 1.5f);
+            const float duck = clampf(P(SC_BUS_DUCK), 0.0f, 1.0f);
+            const float duckRel = std::exp(-1.0f / (0.25f * sr));
+            float *wl = d->wl.data(), *wr = d->wr.data();
+
+            if (type == SC_BUS_REVERB) {
+                d->rev.setParams(P(SC_BUS_SIZE), P(SC_BUS_DECAY), P(SC_BUS_PREDELAY), P(SC_BUS_DAMP),
+                                 P(SC_BUS_DIFFUSION), P(SC_BUS_MOD), P(SC_BUS_FREEZE) > 0.5f);
+                for (int n = 0; n < frames; ++n) d->rev.process(inL[n], inR[n], wl[n], wr[n]);
+            } else if (type == SC_BUS_DELAY) {
+                const float steps = clampf(P(SC_BUS_TIME), 0.25f, 16.0f);
+                const float ms = clampf(P(SC_BUS_TIME_MS), 1.0f, 2000.0f);
+                const float t = P(SC_BUS_SYNC) > 0.5f ? static_cast<float>(sps * steps) : ms * 0.001f * sr;
+                d->dly.target = clampf(t, 2.0f, static_cast<float>(d->dly.size - 8));
+                const float fb = clampf(P(SC_BUS_FEEDBACK), 0.0f, 1.1f);
+                const bool pp = P(SC_BUS_PINGPONG) > 0.5f;
+                const float mod = clampf(P(SC_BUS_MOD), 0.0f, 1.0f), drive = clampf(P(SC_BUS_DRIVE), 0.0f, 1.0f);
+                for (int n = 0; n < frames; ++n) d->dly.process(inL[n], inR[n], fb, pp, mod, drive, wl[n], wr[n]);
+            } else {  // convolution
+                const float preLen = clampf(P(SC_BUS_PREDELAY), 0.0f, 250.0f) * 0.001f * sr;
+                const int pn = static_cast<int>(d->pre.size());
+                float *mono = d->mono.data();
+                for (int n = 0; n < frames; ++n) {
+                    d->pre[d->preW] = 0.5f * (inL[n] + inR[n]);
+                    int rp = d->preW - static_cast<int>(preLen);
+                    if (rp < 0) rp += pn;
+                    mono[n] = d->pre[rp];
+                    if (++d->preW >= pn) d->preW = 0;
+                }
+                d->conv.process(mono, wl, wr, frames, busIr[b].load(std::memory_order_acquire));
+            }
+
+            float pk = 0;
+            for (int n = 0; n < frames; ++n) {
+                float l = wl[n], r = wr[n];
+                if (type != SC_BUS_DELAY) {  // le delay filtre déjà dans sa boucle
+                    float lp, hp;
+                    d->lcL.process(l, lp, hp);
+                    l = hp;
+                    d->lcR.process(r, lp, hp);
+                    r = hp;
+                    d->hcL.process(l, lp, hp);
+                    l = lp;
+                    d->hcR.process(r, lp, hp);
+                    r = lp;
+                }
+                d->width += 0.002f * (widthT - d->width);
+                const float m = 0.5f * (l + r), s2 = 0.5f * (l - r) * d->width;
+                l = m + s2;
+                r = m - s2;
+                // ducking : suit le niveau envoyé, le retour baisse pendant que le son joue
+                const float x = std::max(std::fabs(inL[n]), std::fabs(inR[n]));
+                d->duckEnv = x > d->duckEnv ? x : d->duckEnv * duckRel;
+                const float g = 1.0f - duck * clampf(d->duckEnv * 3.0f, 0.0f, 1.0f);
+                d->level += 0.002f * (levelT - d->level);
+                l *= g * d->level;
+                r *= g * d->level;
+                mixL[n] += l;
+                mixR[n] += r;
+                pk = std::max(pk, std::max(std::fabs(l), std::fabs(r)));
+                inL[n] = inR[n] = 0;
+            }
+            if (pk > busPeak[b].load(std::memory_order_relaxed)) busPeak[b].store(pk, std::memory_order_relaxed);
+        }
     }
 
     static int stepIndex(int pattern, int pad, int s) {
@@ -363,8 +521,10 @@ struct SamplerCore {
         if (slice >= 0 && nSlices > 0) {
             const int k = slice % nSlices;
             const float s0 = clampf(sliceStart[pad][k].load(std::memory_order_relaxed), 0.0f, 1.0f);
-            const float s1 = (k + 1 < nSlices) ? clampf(sliceStart[pad][k + 1].load(std::memory_order_relaxed), 0.0f, 1.0f)
-                                               : end;
+            float s1 = (k + 1 < nSlices) ? clampf(sliceStart[pad][k + 1].load(std::memory_order_relaxed), 0.0f, 1.0f)
+                                         : end;
+            const float e = sliceEnd[pad][k].load(std::memory_order_relaxed);  // fin retouchée à la main
+            if (e > s0) s1 = clampf(e, 0.0f, 1.0f);
             if (s1 > s0) {
                 start = s0;
                 end = s1;
@@ -382,7 +542,8 @@ struct SamplerCore {
         }
         const double ratio = std::pow(
             2.0, (p.get(SC_P_PITCH) + semitones + globalPitch.load(std::memory_order_relaxed)) / 12.0);
-        const bool reverse = p.get(SC_P_REVERSE) > 0.5f;
+        // effet « reverse » (comme le PO-33) : tant qu'il est tenu ou enregistré, chaque son joue à l'envers
+        const bool reverse = (p.get(SC_P_REVERSE) > 0.5f) != fxActive(SC_FX_REVERSE);
         v.inc = reverse ? -ratio : ratio;
         v.pos = reverse ? v.regionEnd : v.regionStart;
         v.note = semitones;
@@ -655,6 +816,16 @@ struct SamplerCore {
 
     void startBassVoice(int pad, float velocity, float semitones) {
         const PadParams &p = params[pad];
+        const float semisNow = semitones + p.get(SC_P_PITCH) + globalPitch.load(std::memory_order_relaxed);
+        // glissando : une note qui arrive pendant la précédente la fait glisser au lieu de la relancer
+        if (bassParams[pad][SC_B_GLIDE].load(std::memory_order_relaxed) > 0.5f) {
+            for (auto &o : voices)
+                if (o.active && o.synth && o.pad == pad && !o.stopping && !o.bass.done) {
+                    o.bass.glideTo(semisNow, velocity);
+                    o.age = ++ageCounter;
+                    return;
+                }
+        }
         Voice &v = allocateVoice(pad);
         v = Voice{};
         v.active = true;
@@ -663,8 +834,8 @@ struct SamplerCore {
         v.age = ++ageCounter;
         float bp[SC_B_COUNT];
         for (int i = 0; i < SC_B_COUNT; ++i) bp[i] = bassParams[pad][i].load(std::memory_order_relaxed);
-        const float semis = semitones + p.get(SC_P_PITCH) + globalPitch.load(std::memory_order_relaxed);
-        v.bass.start(bp, sr, semis, velocity);
+        const float stepSec = 60.0f / std::max(20.0f, bpm.load(std::memory_order_relaxed)) / 4.0f;
+        v.bass.start(bp, sr, semisNow, velocity, stepSec, ++bassSeed);
         const float gain = p.get(SC_P_GAIN);
         const float pan = clampf(p.get(SC_P_PAN), -1.0f, 1.0f);
         const float angle = (pan + 1.0f) * 0.25f * dsp::kPi;
@@ -884,7 +1055,6 @@ struct SamplerCore {
             case SC_FX_LOOP_SHORTER: bufLen = sps / 4.0; break;
             case SC_FX_STUTTER4: bufLen = sps; break;
             case SC_FX_STUTTER3: bufLen = sps * 4.0 / 3.0; break;
-            case SC_FX_REVERSE: bufLen = sps * 4.0; break;
             default: bufLen = sps;
         }
         bufLen = std::min(bufLen, static_cast<double>(capSize - 8));
@@ -894,8 +1064,7 @@ struct SamplerCore {
     inline void readBufferFx(float &l, float &r) {
         const double t = bufRead;
         double idx;
-        if (bufFx == SC_FX_REVERSE) idx = anchor - 1 - t;
-        else idx = anchor - bufLen + t;
+        idx = anchor - bufLen + t;
         while (idx < 0) idx += capSize;
         const int i = static_cast<int>(idx) % capSize;
         l = capL[i];
@@ -976,6 +1145,12 @@ struct SamplerCore {
         const float holdStep = lofiRate ? sr / std::max(200.0f, rate) : 1.0f;
         const float revSend = clampf(prm.get(SC_P_REVERB), 0.0f, 1.0f);
         const float dlySend = clampf(prm.get(SC_P_DELAY), 0.0f, 1.0f);
+        const int revBus = static_cast<int>(prm.get(SC_P_REVERB_BUS) + 0.5f);
+        const int dlyBus = static_cast<int>(prm.get(SC_P_DELAY_BUS) + 0.5f);
+        float *rbL = (revSend > 0 && revBus >= 0 && revBus < SC_NUM_BUSES) ? &busInL[revBus * kMaxBlock] : nullptr;
+        float *rbR = rbL ? &busInR[revBus * kMaxBlock] : nullptr;
+        float *dbL = (dlySend > 0 && dlyBus >= 0 && dlyBus < SC_NUM_BUSES) ? &busInL[dlyBus * kMaxBlock] : nullptr;
+        float *dbR = dbL ? &busInR[dlyBus * kMaxBlock] : nullptr;
 
         float *bl = &padBufL[p * kMaxBlock];
         float *br = &padBufR[p * kMaxBlock];
@@ -1034,10 +1209,14 @@ struct SamplerCore {
 
             mixL[n] += l;
             mixR[n] += r;
-            revInL[n] += l * revSend;
-            revInR[n] += r * revSend;
-            dlyInL[n] += l * dlySend;
-            dlyInR[n] += r * dlySend;
+            if (rbL) {
+                rbL[n] += l * revSend;
+                rbR[n] += r * revSend;
+            }
+            if (dbL) {
+                dbL[n] += l * dlySend;
+                dbR[n] += r * dlySend;
+            }
         }
         padUsed[p] = false;
     }
@@ -1136,7 +1315,7 @@ struct SamplerCore {
         // 4. effets demandés
         int wantBuf = -1, wantPitch = -1;
         const int bufFxList[] = {SC_FX_LOOP16, SC_FX_LOOP12, SC_FX_LOOP_SHORT, SC_FX_LOOP_SHORTER,
-                                 SC_FX_STUTTER4, SC_FX_STUTTER3, SC_FX_REVERSE};
+                                 SC_FX_STUTTER4, SC_FX_STUTTER3};
         for (int f : bufFxList)
             if (fxActive(f)) {
                 wantBuf = f;
@@ -1224,17 +1403,10 @@ struct SamplerCore {
         // ---- Étape B : effets d'insert de chaque pad, puis envois reverb / delay
         for (int n = 0; n < frames; ++n) mixL[n] = mixR[n] = revInL[n] = revInR[n] = dlyInL[n] = dlyInR[n] = 0;
         for (int p = 0; p < SC_NUM_PADS; ++p) processPad(p, frames, isPlaying, sps);
+        processBuses(frames, sps);
 
         // ---- Étape C : master
-        const float dlyFb = clampf(globals[SC_G_DELAY_FEEDBACK].load(std::memory_order_relaxed), 0.0f, 0.95f);
-        const bool pingpong = globals[SC_G_DELAY_PINGPONG].load(std::memory_order_relaxed) > 0.5f;
-        delay.target = static_cast<float>(sps * clampf(globals[SC_G_DELAY_STEPS].load(std::memory_order_relaxed), 0.25f, 16.0f));
-        const float dTone = clampf(globals[SC_G_DELAY_TONE].load(std::memory_order_relaxed), 0.0f, 1.0f);
-        if (dTone != lastDelayTone) {
-            lastDelayTone = dTone;
-            delay.toneL.set(500.0f * std::pow(36.0f, dTone), sr);
-            delay.toneR.set(500.0f * std::pow(36.0f, dTone), sr);
-        }
+        // reverb du « throw » (effet punch-in du master)
         const float rDecay = globals[SC_G_REVERB_DECAY].load(std::memory_order_relaxed);
         if (rDecay != lastReverbDecay) {
             lastReverbDecay = rDecay;
@@ -1245,17 +1417,12 @@ struct SamplerCore {
         float blockPeak = 0;
         for (int n = 0; n < frames; ++n) {
             float l = mixL[n], r = mixR[n];
-            const float sendL = revInL[n], sendR = revInR[n];
             const float click = clickBuf[n];
-            float dl, dr;
-            delay.process(dlyInL[n], dlyInR[n], dlyFb, pingpong, dl, dr);
-            l += dl;
-            r += dr;
 
             // --- reverb (envois des pads + "throw" du master)
             throwMix = approach(throwMix, throwT, smooth);
             float rvL, rvR;
-            reverb.process(sendL + l * throwMix, sendR + r * throwMix, rvL, rvR);
+            reverb.process(l * throwMix, r * throwMix, rvL, rvR);
             l += rvL;
             r += rvR;
 
@@ -1401,12 +1568,16 @@ SamplerCore *sc_create(double sampleRate) {
 
 void sc_destroy(SamplerCore *core) { delete core; }
 
-static void retire(SamplerCore *core, SampleBuffer *buf) {
+}  // extern "C"
+template <typename T>
+static void retire(SamplerCore *core, T *buf) {
     if (!buf) return;
     if (core->retiredCount >= kRetired) sc_collect_garbage(core);
     if (core->retiredCount >= kRetired) return;  // fuite plutôt qu'un crash
-    core->retired[core->retiredCount++] = {buf, core->renderCount.load(std::memory_order_acquire)};
+    core->retired[core->retiredCount++] = {buf, [](void *p) { delete static_cast<T *>(p); },
+                                           core->renderCount.load(std::memory_order_acquire)};
 }
+extern "C" {
 
 int sc_load_sample(SamplerCore *core, int sampleId, const float *left, const float *right, int frames) {
     if (!core || sampleId < 0 || sampleId >= SC_MAX_SAMPLES || !left || frames <= 0) return 0;
@@ -1430,7 +1601,7 @@ void sc_collect_garbage(SamplerCore *core) {
     int kept = 0;
     for (int i = 0; i < core->retiredCount; ++i) {
         auto &r = core->retired[i];
-        if (now >= r.stamp + 2) delete r.buf;
+        if (now >= r.stamp + 2) r.del(r.buf);
         else core->retired[kept++] = r;
     }
     core->retiredCount = kept;
@@ -1491,22 +1662,34 @@ void sc_set_pad_slices(SamplerCore *core, int pad, const float *starts, int coun
     core->sliceCount[pad].store(count);
 }
 
+void sc_set_pad_slice_ends(SamplerCore *core, int pad, const float *ends, int count) {
+    if (!core || pad < 0 || pad >= SC_NUM_PADS) return;
+    for (int i = 0; i < SC_MAX_SLICES; ++i)
+        core->sliceEnd[pad][i].store((ends && i < count && std::isfinite(ends[i])) ? clampf(ends[i], 0.0f, 1.0f) : 0.0f);
+}
+
 void sc_set_pad_bass(SamplerCore *core, int pad, const float *params, int count) {
     if (!core || pad < 0 || pad >= SC_NUM_PADS) return;
     if (!params) {
         core->padBass[pad].store(0);
         return;
     }
+    float full[SC_B_COUNT] = {};
+    dsp::bassDefaultsV2(full);
     count = std::min(count, static_cast<int>(SC_B_COUNT));
     for (int i = 0; i < count; ++i)
-        if (std::isfinite(params[i])) core->bassParams[pad][i].store(params[i], std::memory_order_relaxed);
+        if (std::isfinite(params[i])) full[i] = params[i];
+    for (int i = 0; i < SC_B_COUNT; ++i) core->bassParams[pad][i].store(full[i], std::memory_order_relaxed);
     core->padBass[pad].store(1);
 }
 
 int sc_render_bass(const float *params, int count, double sampleRate, float semitones, float *out, int maxFrames) {
-    if (!params || !out || maxFrames <= 0 || count < SC_B_COUNT) return 0;
+    if (!params || !out || maxFrames <= 0 || count < SC_B_LEVEL + 1) return 0;
+    float full[SC_B_COUNT] = {};
+    dsp::bassDefaultsV2(full);
+    for (int i = 0; i < std::min(count, static_cast<int>(SC_B_COUNT)); ++i) full[i] = params[i];
     dsp::BassVoiceDSP v;
-    v.start(params, static_cast<float>(sampleRate), semitones, 1.0f);
+    v.start(full, static_cast<float>(sampleRate), semitones, 1.0f);
     int n = 0;
     while (n < maxFrames) {
         const float s = v.process();
@@ -1741,47 +1924,545 @@ unsigned int sc_active_pads(SamplerCore *core, int bank) {
     return core->activeMask[bank].load(std::memory_order_relaxed);
 }
 
+// Détection des attaques pour la découpe des pads batterie.
+// 1) flux spectral (STFT 1024 points, pas de 128) sur un spectre compressé en log, avec un filtre max en
+//    fréquence (« superflux ») pour ignorer le vibrato et les sons tenus ;
+// 2) seuil adaptatif (médiane locale + marge réglée par la sensibilité) et pics locaux ;
+// 3) on garde les attaques les plus fortes réparties sur tout le sample (pas seulement les premières) ;
+// 4) chaque coupe est recalée au début réel de l'attaque, juste avant le transitoire.
+namespace {
+void fftRadix2(std::vector<float> &re, std::vector<float> &im) {
+    const int n = static_cast<int>(re.size());
+    for (int i = 1, j = 0; i < n; ++i) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            std::swap(re[i], re[j]);
+            std::swap(im[i], im[j]);
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        const double ang = -2.0 * 3.14159265358979323846 / len;
+        const float wr = static_cast<float>(std::cos(ang)), wi = static_cast<float>(std::sin(ang));
+        for (int i = 0; i < n; i += len) {
+            float cr = 1, ci = 0;
+            for (int k = 0; k < len / 2; ++k) {
+                const int a = i + k, b = i + k + len / 2;
+                const float tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr;
+                re[b] = re[a] - tr;
+                im[b] = im[a] - ti;
+                re[a] += tr;
+                im[a] += ti;
+                const float nr = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = nr;
+            }
+        }
+    }
+}
+}  // namespace
+
+namespace {
+// Début réel d'une attaque entre lo et hi : point où le niveau qui suit (4 ms) dépasse le plus
+// le niveau qui précède (8 ms). Mesuré sur l'amplitude (coups graves : kick, basse) et sur la
+// dérivée (coups aigus : charley, clap) ; on garde la mesure qui monte le plus.
+// Renvoie la position (frames) et la montée en log (score), ou -1 si rien.
+struct Attack { int pos; float score; float level; };
+Attack findAttack(const float *x, int frames, double sr, int lo, int hi) {
+    const int B = std::max(4, static_cast<int>(0.00025 * sr));  // blocs de 0,25 ms
+    const int nb = 32, na = 16;                                  // 8 ms avant, 4 ms après
+    lo = std::max(1, lo);
+    hi = std::min(frames - 1, hi);
+    Attack best{-1, 0.0f, 0.0f};
+    if (hi - lo < 2 * B) return best;
+    const int b0 = (lo - nb * B) / B, b1 = (hi + na * B) / B + 1;
+    std::vector<float> A(b1 - b0 + 1, 0.0f), D(b1 - b0 + 1, 0.0f);
+    for (int j = b0; j <= b1; ++j)
+        for (int i = j * B; i < (j + 1) * B; ++i) {
+            if (i < 1 || i >= frames) continue;
+            A[j - b0] = std::max(A[j - b0], std::fabs(x[i]));
+            D[j - b0] = std::max(D[j - b0], std::fabs(x[i] - x[i - 1]));
+        }
+    auto mx = [&](const std::vector<float> &v, int a, int b) {  // max des blocs [a, b)
+        float m = 0;
+        for (int j = std::max(b0, a); j < std::min(b1 + 1, b); ++j) m = std::max(m, v[j - b0]);
+        return m;
+    };
+    float floorA = 1e-4f, floorD = 1e-5f;
+    for (int j = lo / B; j <= hi / B; ++j) {
+        const float aAfter = mx(A, j, j + na), aBefore = mx(A, j - nb, j);
+        const float dAfter = mx(D, j, j + na), dBefore = mx(D, j - nb, j);
+        const float sa = std::log((aAfter + floorA) / (aBefore + floorA));
+        const float sd = std::log((dAfter + floorD) / (dBefore + floorD));
+        const float sc = std::max(sa, sd);
+        if (sc > best.score) best = {j * B, sc, aAfter};
+    }
+    if (best.pos < 0) return best;
+    // la montée est maximale tant que l'attaque est dans la fenêtre « après » : on avance jusqu'au
+    // premier sample qui dépasse nettement le niveau d'avant (20 % du chemin vers le niveau d'après)
+    const int j = best.pos / B;
+    const float aB = mx(A, j - nb, j), aA = mx(A, j, j + na);
+    const float dB = mx(D, j - nb, j), dA = mx(D, j, j + na);
+    const bool byAmp = std::log((aA + floorA) / (aB + floorA)) >= std::log((dA + floorD) / (dB + floorD));
+    const float thr = byAmp ? aB + 0.2f * (aA - aB) : dB + 0.2f * (dA - dB);
+    for (int i = std::max(1, best.pos); i < std::min(frames, best.pos + na * B); ++i) {
+        const float v = byAmp ? std::fabs(x[i]) : std::fabs(x[i] - x[i - 1]);
+        if (v > thr) {
+            best.pos = i;
+            break;
+        }
+    }
+    return best;
+}
+
+int snapZero(const float *x, int frames, int pos, int radius) {
+    int bestZ = pos;
+    float bestA = 1e9f;
+    for (int i = std::max(0, pos - radius); i <= std::min(frames - 1, pos + radius); ++i)
+        if (std::fabs(x[i]) < bestA) { bestA = std::fabs(x[i]); bestZ = i; }
+    return bestZ;
+}
+}  // namespace
+
 int sc_detect_onsets(const float *mono, int frames, double sampleRate, int *out, int maxOut, float sensitivity) {
     if (!mono || !out || maxOut <= 0 || frames <= 0) return 0;
     out[0] = 0;
-    int count = 1;
-    const int hop = 256;
+    const int N = 1024, hop = 128, bins = N / 2;
     const int nFrames = frames / hop;
-    if (nFrames < 4) return count;
-    // énergie par bloc, en dB
-    std::vector<float> db(nFrames);
-    for (int f = 0; f < nFrames; ++f) {
-        double e = 0;
-        for (int i = 0; i < hop; ++i) {
-            const float x = mono[f * hop + i];
-            e += x * x;
-        }
-        db[f] = 10.0f * std::log10(static_cast<float>(e / hop) + 1e-12f);
-    }
+    if (nFrames < 8 || maxOut < 2) return 1;
     const float s = clampf(sensitivity, 0.0f, 1.0f);
-    const float jump = 12.0f - 9.0f * s;  // hausse d'énergie demandée, en dB
-    const float floorDb = -55.0f;
-    const int minGap = std::max(1, static_cast<int>(0.06 * sampleRate / hop));
-    int lastOnset = -minGap;
-    for (int f = 3; f < nFrames && count < maxOut; ++f) {
-        const float before = std::min(db[f - 1], std::min(db[f - 2], db[f - 3]));
-        if (db[f] > floorDb && db[f] - before > jump && f - lastOnset >= minGap) {
-            // remonte au début de l'attaque : premier échantillon au-dessus de 10 % du max du bloc
-            const int start = (f - 1) * hop;
-            float m = 0;
-            for (int i = start; i < start + 2 * hop && i < frames; ++i) m = std::max(m, std::fabs(mono[i]));
-            int pos = start;
-            for (int i = start; i < start + 2 * hop && i < frames; ++i)
-                if (std::fabs(mono[i]) > 0.1f * m) {
-                    pos = i;
-                    break;
-                }
-            pos = std::max(0, pos - static_cast<int>(0.001 * sampleRate));  // 1 ms de marge
-            if (pos > out[count - 1] + hop) out[count++] = pos;
-            lastOnset = f;
+
+    // 1. flux spectral
+    std::vector<float> win(N);
+    for (int i = 0; i < N; ++i) win[i] = 0.5f - 0.5f * std::cos(2.0f * dsp::kPi * i / N);
+    std::vector<float> re(N), im(N), prev(bins, 0.0f), cur(bins), prevMax(bins);
+    std::vector<float> flux(nFrames, 0.0f);
+    for (int f = 0; f < nFrames; ++f) {
+        const int c = f * hop;  // trame centrée sur c
+        for (int i = 0; i < N; ++i) {
+            const int k = c - N / 2 + i;
+            re[i] = (k >= 0 && k < frames) ? mono[k] * win[i] : 0.0f;
+            im[i] = 0;
+        }
+        fftRadix2(re, im);
+        for (int k = 0; k < bins; ++k) cur[k] = std::log1p(100.0f * std::sqrt(re[k] * re[k] + im[k] * im[k]));
+        for (int k = 0; k < bins; ++k)
+            prevMax[k] = std::max(prev[std::max(0, k - 1)], std::max(prev[k], prev[std::min(bins - 1, k + 1)]));
+        if (f > 0) {
+            double sum = 0;
+            for (int k = 1; k < bins; ++k) {
+                const float d = cur[k] - prevMax[k];
+                if (d > 0) sum += d;
+            }
+            flux[f] = static_cast<float>(sum);
+        }
+        std::swap(prev, cur);
+    }
+
+    // 2. seuil adaptatif et pics
+    std::vector<float> sorted(flux);
+    std::sort(sorted.begin(), sorted.end());
+    const float p95 = std::max(1e-6f, sorted[static_cast<size_t>(sorted.size() * 0.95)]);
+    const float delta = (0.30f - 0.25f * s) * p95;  // sensibilité haute = seuil bas
+    const int medHalf = std::max(2, static_cast<int>(0.05 * sampleRate / hop));
+    const int peakHalf = std::max(1, static_cast<int>(0.012 * sampleRate / hop));
+    struct Cand { int frame; float strength; };
+    std::vector<Cand> cands;
+    std::vector<float> window;
+    for (int f = 1; f < nFrames; ++f) {
+        bool isMax = true;
+        for (int g = std::max(0, f - peakHalf); g <= std::min(nFrames - 1, f + peakHalf) && isMax; ++g)
+            if (flux[g] > flux[f] || (flux[g] == flux[f] && g < f)) isMax = false;
+        if (!isMax) continue;
+        window.clear();
+        for (int g = std::max(0, f - medHalf); g <= std::min(nFrames - 1, f + medHalf); ++g) window.push_back(flux[g]);
+        std::nth_element(window.begin(), window.begin() + window.size() / 2, window.end());
+        const float thr = window[window.size() / 2] + delta;
+        if (flux[f] > thr) cands.push_back({f, flux[f] - thr});
+    }
+
+    // 3. les plus fortes d'abord, espacées d'au moins 45 ms, puis remises dans l'ordre
+    // seuil absolu : un coup doit dépasser -26 dB du pic du sample
+    float globalPeak = 0;
+    for (int i = 0; i < frames; ++i) globalPeak = std::max(globalPeak, std::fabs(mono[i]));
+    const float gate = globalPeak * (0.05f - 0.03f * s);
+    // les coups forts passent en premier : force du flux × niveau du coup
+    // niveau ajouté par le coup : crête après l'attaque moins crête juste avant (les sons tenus ne comptent pas)
+    for (Cand &cd : cands) {
+        const int c0 = cd.frame * hop;
+        float after = 0, before = 0;
+        for (int i = std::max(0, c0 - 2 * hop); i <= std::min(frames - 1, c0 + N / 2 + hop); ++i)
+            after = std::max(after, std::fabs(mono[i]));
+        for (int i = std::max(0, c0 - 2 * hop - static_cast<int>(0.03 * sampleRate)); i < std::max(0, c0 - 2 * hop); ++i)
+            before = std::max(before, std::fabs(mono[i]));
+        const float rise = std::max(0.02f * globalPeak, after - before);
+        cd.strength = std::sqrt(cd.strength / p95) * (rise / std::max(1e-6f, globalPeak));
+    }
+    std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b) { return a.strength > b.strength; });
+    const int minGap = static_cast<int>(0.045 * sampleRate);
+    std::vector<int> chosen;
+    for (const Cand &cd : cands) {
+        if (static_cast<int>(chosen.size()) >= maxOut - 1) break;
+        // 4. recalage au début réel de l'attaque : la trame centrée sur « center » voit le transitoire
+        //    entrer par sa droite, on le cherche entre center - 2 pas et center + N/2 + 1 pas
+        const int center = cd.frame * hop;
+        const Attack at = findAttack(mono, frames, sampleRate, center - 2 * hop - static_cast<int>(0.005 * sampleRate),
+                                     center + N / 2 + hop);
+        if (at.pos < 0) continue;
+        const float peakVal = at.level;
+        int pos = std::max(0, at.pos - static_cast<int>(0.0003 * sampleRate));  // 0,3 ms de marge
+        pos = snapZero(mono, frames, pos, static_cast<int>(0.0003 * sampleRate));
+        if (peakVal < gate) continue;                         // trop faible : clic, fin de son, bruit
+        if (pos < static_cast<int>(0.01 * sampleRate)) continue;  // se confond avec le début du sample
+        bool far = true;
+        for (int c : chosen)
+            if (std::abs(c - pos) < minGap) { far = false; break; }
+        if (far) chosen.push_back(pos);
+    }
+    std::sort(chosen.begin(), chosen.end());
+    int count = 1;
+    for (int c : chosen) out[count++] = c;
+    return count;
+}
+
+
+// Découpe calée sur les temps : estime le tempo et la phase du sample à partir de l'énergie des attaques,
+// pose une grille (temps, croches ou doubles selon la longueur, au plus maxOut slices), puis recale chaque
+// point de grille sur l'attaque réelle la plus proche (sinon la coupe reste pile sur la grille).
+int sc_detect_beat_slices(const float *mono, int frames, double sampleRate, float bpmHint, int *out, int maxOut,
+                          float *bpmOut) {
+    if (bpmOut) *bpmOut = 0;
+    if (!mono || !out || maxOut <= 0 || frames <= 0) return 0;
+    out[0] = 0;
+    const int N = 1024, hop = 128, bins = N / 2;
+    const int nFrames = frames / hop;
+    const double fr = sampleRate / hop;  // trames d'analyse par seconde
+    const double L = static_cast<double>(frames) / sampleRate;
+    if (nFrames < 16 || maxOut < 2 || L < 0.25) return 1;
+
+    // 1. énergie des attaques (même flux spectral que la détection d'attaques)
+    std::vector<float> win(N);
+    for (int i = 0; i < N; ++i) win[i] = 0.5f - 0.5f * std::cos(2.0f * dsp::kPi * i / N);
+    std::vector<float> re(N), im(N), prev(bins, 0.0f), cur(bins);
+    std::vector<float> flux(nFrames, 0.0f);
+    for (int f = 0; f < nFrames; ++f) {
+        const int c = f * hop;
+        for (int i = 0; i < N; ++i) {
+            const int k = c - N / 2 + i;
+            re[i] = (k >= 0 && k < frames) ? mono[k] * win[i] : 0.0f;
+            im[i] = 0;
+        }
+        fftRadix2(re, im);
+        for (int k = 0; k < bins; ++k) cur[k] = std::log1p(100.0f * std::sqrt(re[k] * re[k] + im[k] * im[k]));
+        if (f > 0) {
+            double sum = 0;
+            for (int k = 1; k < bins; ++k) {
+                const float pm = std::max(prev[std::max(0, k - 1)], std::max(prev[k], prev[std::min(bins - 1, k + 1)]));
+                const float d = cur[k] - pm;
+                if (d > 0) sum += d;
+            }
+            flux[f] = static_cast<float>(sum);
+        }
+        std::swap(prev, cur);
+    }
+    // moyenne locale retirée : on ne garde que ce qui dépasse
+    std::vector<float> on(nFrames, 0.0f);
+    {
+        const int h = std::max(2, static_cast<int>(0.1 * fr));
+        double acc = 0;
+        int cnt = 0, a = 0, b = -1;
+        for (int f = 0; f < nFrames; ++f) {
+            while (b < std::min(nFrames - 1, f + h)) acc += flux[++b], ++cnt;
+            while (a < f - h) acc -= flux[a++], --cnt;
+            on[f] = std::max(0.0f, flux[f] - static_cast<float>(acc / std::max(1, cnt)));
+        }
+        float mx = 0;
+        for (float x : on) mx = std::max(mx, x);
+        if (mx <= 0) return 1;
+        for (float &x : on) x /= mx;
+    }
+    // l'attaque est vue un peu avant son vrai début par la trame centrée : on lit l'énergie avec ±1 trame de tolérance
+    auto onAt = [&](double t) {  // t en secondes
+        const double x = t * fr;
+        const int i = static_cast<int>(std::floor(x));
+        float m = 0;
+        for (int k = i - 1; k <= i + 2; ++k)
+            if (k >= 0 && k < nFrames) m = std::max(m, on[k]);
+        return m;
+    };
+
+    // 2. tempo et phase : peigne de temps + demi-temps, plus un bonus si le sample fait un nombre rond de temps
+    double bestScore = -1, bestPeriod = 0.5, bestPhase = 0;
+    auto evalPeriod = [&](double period, double prior) {
+        const int nPh = std::max(1, static_cast<int>(period * fr));
+        for (int ph = 0; ph < nPh; ++ph) {
+            const double phase = ph / fr;
+            double sum = 0, sub = 0;
+            int n = 0;
+            for (double t = phase; t < L - 0.01; t += period, ++n) {
+                sum += onAt(t);
+                if (t + period / 2 < L) sub += onAt(t + period / 2);
+            }
+            if (n < 2) continue;
+            double score = (sum + 0.5 * sub) / n * prior;
+            if (phase < 0.015 || period - phase < 0.015) score *= 1.05;  // le sample commence souvent sur un temps
+            if (score > bestScore) { bestScore = score; bestPeriod = period; bestPhase = phase; }
+        }
+    };
+    auto hintPrior = [&](double bpm) {
+        if (bpmHint <= 0) return 1.0;
+        double d = std::log2(bpm / bpmHint);
+        d -= std::round(d);  // à l'octave près
+        return 1.0 + 0.08 * std::exp(-(d * d) / (2 * 0.015 * 0.015));
+    };
+    for (double bpm = 70; bpm <= 200; bpm += 0.5) evalPeriod(60.0 / bpm, hintPrior(bpm));
+    // nombre rond de temps sur toute la longueur (boucle découpée à la mesure)
+    for (int nb : {2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64}) {
+        const double bpm = 60.0 * nb / L;
+        if (bpm >= 70 && bpm <= 200) evalPeriod(L / nb, 1.06 * hintPrior(bpm));
+    }
+    // affinage autour du meilleur
+    {
+        const double p0 = bestPeriod;
+        for (double d = -0.01; d <= 0.01; d += 0.0005) evalPeriod(p0 * (1 + d), hintPrior(60.0 / (p0 * (1 + d))));
+    }
+    double bpm = 60.0 / bestPeriod;
+    // tempo affiché : à l'octave la plus proche du tempo du projet, sinon entre 90 et 180
+    if (bpmHint > 0) {
+        while (bpm * 1.4142 < bpmHint) bpm *= 2;
+        while (bpm / 1.4142 > bpmHint) bpm /= 2;
+    } else {
+        while (bpm < 90) bpm *= 2;
+        while (bpm > 180) bpm /= 2;
+    }
+    if (bpmOut) *bpmOut = static_cast<float>(bpm);
+
+    // 3. grille : on divise le temps par 2 tant que ça tient dans maxOut slices
+    double step = bestPeriod;
+    while (step * 2 <= L && (L - bestPhase) / step > maxOut) step *= 2;
+    while ((L - bestPhase) / (step / 2) <= maxOut + 0.01 && step / 2 > 0.05) step /= 2;
+    std::vector<double> grid;
+    double first = std::fmod(bestPhase, step);
+    if (first > step - 0.012) first -= step;  // une coupe à quelques ms avant 0 = le début
+    for (double t = first; t < L - 0.03; t += step) grid.push_back(std::max(0.0, t));
+
+    // 4. chaque point de grille est recalé sur une vraie attaque proche (montée d'au moins ~8 dB),
+    //    sinon la coupe reste sur la grille
+    float globalPeak = 0;
+    for (int i = 0; i < frames; ++i) globalPeak = std::max(globalPeak, std::fabs(mono[i]));
+    const int zr = static_cast<int>(0.0003 * sampleRate);
+    const int tol = static_cast<int>(std::min(0.025, step * 0.2) * sampleRate);
+    std::vector<int> hitPos(grid.size(), -1);
+    for (size_t k = 0; k < grid.size(); ++k) {
+        const int g = static_cast<int>(grid[k] * sampleRate);
+        const Attack at = findAttack(mono, frames, sampleRate, g - tol, g + tol);
+        if (at.pos >= 0 && at.score > 0.9f && at.level > 0.03f * globalPeak) hitPos[k] = at.pos;
+    }
+    // la grille est recalée sur les attaques trouvées (droite des moindres carrés) : les points sans
+    // attaque tombent ainsi pile dans le temps, même si l'estimation du tempo était un peu décalée
+    {
+        double si = 0, sp = 0, sii = 0, sip = 0;
+        int n = 0;
+        for (size_t k = 0; k < grid.size(); ++k)
+            if (hitPos[k] >= 0) {
+                si += k; sp += hitPos[k]; sii += double(k) * k; sip += double(k) * hitPos[k]; ++n;
+            }
+        const double den = n * sii - si * si;
+        const double stepF = step * sampleRate;
+        if (n >= 3 && den > 0) {
+            const double b = (n * sip - si * sp) / den;
+            if (std::fabs(b / stepF - 1.0) < 0.02) {  // pente plausible : on prend la droite
+                const double a = (sp - b * si) / n;
+                for (size_t k = 0; k < grid.size(); ++k) grid[k] = (a + b * k) / sampleRate;
+            }
+        } else if (n > 0) {
+            double off = 0;
+            for (size_t k = 0; k < grid.size(); ++k)
+                if (hitPos[k] >= 0) off += hitPos[k] - grid[k] * sampleRate;
+            off /= n;
+            for (double &t : grid) t += off / sampleRate;
         }
     }
+    std::vector<int> cuts;
+    for (size_t k = 0; k < grid.size(); ++k) {
+        const int g = std::max(0, static_cast<int>(std::lround(grid[k] * sampleRate)));
+        int pos = hitPos[k] >= 0 ? snapZero(mono, frames, std::max(0, hitPos[k] - zr), zr)
+                                 : snapZero(mono, frames, std::min(frames - 1, g), zr);
+        if (pos < static_cast<int>(0.012 * sampleRate)) pos = 0;
+        if (cuts.empty() || pos - cuts.back() > static_cast<int>(0.02 * sampleRate)) cuts.push_back(pos);
+    }
+    // ce qui précède le premier temps devient une slice seulement s'il est assez long pour servir
+    if (cuts.empty() || cuts[0] > static_cast<int>(step * 0.5 * sampleRate)) cuts.insert(cuts.begin(), 0);
+    const int count = std::min(maxOut, static_cast<int>(cuts.size()));
+    for (int i = 0; i < count; ++i) out[i] = cuts[i];
     return count;
+}
+
+
+// --- Resample : rendu hors temps réel dans une copie du moteur ----------------------------------
+extern "C++" {
+namespace {
+template <typename A>
+void copyAtomics(A &dst, const A &src) {
+    for (size_t i = 0; i < src.size(); ++i) dst[i].store(src[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
+}
+}  // namespace
+}
+
+int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, float *outR, int maxFrames) {
+    if (!core || !outL || !outR || maxFrames <= 0 || pad < 0 || pad >= SC_NUM_PADS) return 0;
+    if (pattern < 0 || pattern >= SC_NUM_PATTERNS) pattern = core->currentPattern.load();
+    // la copie partage les samples (thread UI : aucun sample n'est libéré pendant le rendu)
+    auto *c = new SamplerCore(core->sr);
+    c->ownsSamples = false;
+    for (int i = 0; i < SC_MAX_SAMPLES; ++i) c->samples[i].store(core->samples[i].load(std::memory_order_acquire));
+    copyAtomics(c->padSample, core->padSample);
+    for (int p = 0; p < SC_NUM_PADS; ++p) {
+        for (int k = 0; k < SC_P_COUNT; ++k) c->params[p].v[k].store(core->params[p].get(k));
+        copyAtomics(c->sliceStart[p], core->sliceStart[p]);
+        copyAtomics(c->sliceEnd[p], core->sliceEnd[p]);
+        copyAtomics(c->bassParams[p], core->bassParams[p]);
+    }
+    copyAtomics(c->mute, core->mute);
+    copyAtomics(c->solo, core->solo);
+    copyAtomics(c->padKind, core->padKind);
+    copyAtomics(c->sliceCount, core->sliceCount);
+    copyAtomics(c->padBass, core->padBass);
+    copyAtomics(c->padPoly, core->padPoly);
+    copyAtomics(c->globals, core->globals);
+    copyAtomics(c->patternLength, core->patternLength);
+    copyAtomics(c->stepVel, core->stepVel);
+    copyAtomics(c->stepNote, core->stepNote);
+    copyAtomics(c->stepStart, core->stepStart);
+    copyAtomics(c->stepEnd, core->stepEnd);
+    copyAtomics(c->stepRetrig, core->stepRetrig);
+    copyAtomics(c->trackLength, core->trackLength);
+    for (int b = 0; b < SC_NUM_BUSES; ++b) {
+        copyAtomics(c->busParams[b], core->busParams[b]);
+        c->busIr[b].store(core->busIr[b].load(std::memory_order_acquire));  // partagée, non possédée
+        sc_set_bus_type(c, b, core->busType[b].load());
+    }
+    c->globalPitch.store(core->globalPitch.load());
+    c->bpm.store(core->bpm.load());
+    c->swing.store(core->swing.load());
+    c->currentPattern.store(pattern);
+
+    const float sr = c->sr;
+    const int block = 256;
+    std::vector<float> l(block), r(block);
+    int written = 0;
+    if (source == 0) {
+        // un coup du pad, jusqu'à la fin du son et des queues (reverb, delay)
+        for (int p = 0; p < SC_NUM_PADS; ++p) c->solo[p].store(p == pad ? 1 : 0);
+        c->mute[pad].store(0);
+        c->startVoice(pad, 1.0f, 0.0f, -1);
+        const bool held = c->params[pad].get(SC_P_LOOP) > 0.5f || static_cast<int>(c->params[pad].get(SC_P_MODE) + 0.5f) == 2;
+        int quiet = 0, released = 0;
+        while (written < maxFrames) {
+            const int n = std::min(block, maxFrames - written);
+            c->render(l.data(), r.data(), n);
+            float pk = 0;
+            for (int i = 0; i < n; ++i) {
+                outL[written + i] = l[i];
+                outR[written + i] = r[i];
+                pk = std::max(pk, std::max(std::fabs(l[i]), std::fabs(r[i])));
+            }
+            written += n;
+            if (held && !released && written > 2 * sr) {  // note tenue : relâchée au bout de 2 s
+                c->releaseNotes(pad, 0.0f, -1);
+                released = 1;
+            }
+            bool voicesOn = false;
+            for (auto &v : c->voices) voicesOn |= v.active;
+            quiet = (!voicesOn && pk < 1e-4f) ? quiet + n : 0;
+            if (quiet > 0.3f * sr) break;
+        }
+        // on retire le silence de fin
+        written = std::max(0, written - quiet + static_cast<int>(0.05f * sr));
+        written = std::min(written, maxFrames);
+    } else {
+        // la piste du pad (source 1) ou tout le pattern (source 2), joués deux fois : on garde le second
+        // passage, qui contient les queues de la fin du premier → la boucle s'enchaîne sans trou
+        if (source == 1) {
+            for (int p = 0; p < SC_NUM_PADS; ++p) c->solo[p].store(p == pad ? 1 : 0);
+            c->mute[pad].store(0);  // la piste seule, sans les fx punch-in (ils agissent sur tout le mix)
+        } else {
+            copyAtomics(c->fxAuto, core->fxAuto);  // tout le pattern : avec les fx punch-in enregistrés
+        }
+        int steps = c->patternLength[pattern].load();
+        if (source == 1) {
+            const int tl = c->trackLength[pattern * SC_NUM_PADS + pad].load();
+            if (tl > 0) steps = tl;
+        }
+        const double stepSec = 60.0 / std::max(20.0f, c->bpm.load()) / 4.0;
+        const int loopFrames = static_cast<int>(std::lround(steps * stepSec * sr));
+        if (loopFrames <= 0) {
+            delete c;
+            return 0;
+        }
+        c->playing.store(1);
+        int pos = 0;
+        written = 0;
+        while (pos < 2 * loopFrames) {
+            const int n = std::min(block, 2 * loopFrames - pos);
+            c->render(l.data(), r.data(), n);
+            for (int i = 0; i < n; ++i) {
+                const int k = pos + i - loopFrames;
+                if (k >= 0 && k < maxFrames) {
+                    outL[k] = l[i];
+                    outR[k] = r[i];
+                    written = std::max(written, k + 1);
+                }
+            }
+            pos += n;
+        }
+    }
+    delete c;
+    return written;
+}
+
+
+// --- Bus d'effets ----------------------------------------------------------------
+void sc_set_bus_type(SamplerCore *core, int bus, int type) {
+    if (!core || bus < 0 || bus >= SC_NUM_BUSES) return;
+    if (type < SC_BUS_OFF || type > SC_BUS_DELAY) type = SC_BUS_OFF;
+    BusDSP *cur = core->busDsp[bus].load(std::memory_order_acquire);
+    if (cur && cur->type == type) {
+        core->busType[bus].store(type);
+        return;
+    }
+    BusDSP *fresh = type == SC_BUS_OFF ? nullptr : new BusDSP(type, core->sr);
+    core->busType[bus].store(type);
+    retire(core, core->busDsp[bus].exchange(fresh, std::memory_order_acq_rel));
+}
+
+int sc_get_bus_type(SamplerCore *core, int bus) {
+    return (core && bus >= 0 && bus < SC_NUM_BUSES) ? core->busType[bus].load() : SC_BUS_OFF;
+}
+
+void sc_set_bus_param(SamplerCore *core, int bus, int param, float value) {
+    if (!core || bus < 0 || bus >= SC_NUM_BUSES || param < 0 || param >= SC_BUS_COUNT || !std::isfinite(value)) return;
+    core->busParams[bus][param].store(value, std::memory_order_relaxed);
+}
+
+void sc_set_bus_ir(SamplerCore *core, int bus, const float *left, const float *right, int frames) {
+    if (!core || bus < 0 || bus >= SC_NUM_BUSES) return;
+    dsp::ConvIR *ir = nullptr;
+    if (left && frames > 0) {
+        ir = new dsp::ConvIR();
+        ir->build(left, right, std::min(frames, static_cast<int>(SC_MAX_IR_FRAMES)));
+    }
+    retire(core, core->busIr[bus].exchange(ir, std::memory_order_acq_rel));
+}
+
+int sc_make_ir(int type, float seconds, double sampleRate, float *outL, float *outR, int maxFrames) {
+    if (!outL || !outR || maxFrames <= 0) return 0;
+    return dsp::makeIR(type, clampf(seconds, 0.1f, 4.0f), static_cast<float>(sampleRate), outL, outR, maxFrames);
+}
+
+float sc_bus_peak(SamplerCore *core, int bus) {
+    return (core && bus >= 0 && bus < SC_NUM_BUSES) ? core->busPeak[bus].exchange(0.0f) : 0.0f;
 }
 
 }  // extern "C"

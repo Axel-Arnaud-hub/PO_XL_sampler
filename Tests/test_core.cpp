@@ -1,3 +1,4 @@
+#include "Buses.hpp"
 #include "SamplerCore.h"
 #include <cstdio>
 #include <cmath>
@@ -64,6 +65,63 @@ int main(){
   int on[32]; int cnt=sc_detect_onsets(mono.data(),48000,48000,on,32,0.5f);
   printf("attaques:"); for(int i=0;i<cnt;i++) printf(" %d",on[i]); printf("\n");
   CHECK(cnt==5,"détection de 4 attaques (+ début)");
+  // boucle de batterie réaliste : kick, snare, hats discrets, sur une basse tenue et un fond de bruit
+  { const int sr2=48000, n=4*sr2; std::vector<float> m(n,0.0f); std::mt19937 g(7); std::normal_distribution<float> nz(0,1);
+    for(int i=0;i<n;i++) m[i]=0.25f*sin(2*M_PI*55*i/sr2)+0.01f*nz(g);
+    std::vector<int> truth; float hp=0, lp=0;
+    for(int e=0;e<16;e++){ int t=e*sr2/4; truth.push_back(t); int kind = (e%4==0)?0:((e%4==2)?1:2);
+      for(int i=0;i<sr2/5 && t+i<n;i++){ double tt=(double)i/sr2; float x;
+        if(kind==0) x=0.9f*sin(2*M_PI*(50+120*exp(-tt*40))*tt)*exp(-tt*9);
+        else if(kind==1) x=(0.5f*nz(g)+0.3f*sin(2*M_PI*190*tt))*exp(-tt*22);
+        else { float w=nz(g); hp=0.6f*(hp+w-lp); lp=w; x=0.12f*hp*exp(-tt*60); }
+        m[t+i]+=x; } }
+    int o2[32]; int c2=sc_detect_onsets(m.data(),n,sr2,o2,16,0.5f); int good=0; double err=0;
+    for(int k=1;k<c2;k++){ int best=1<<30; for(int t:truth) best=std::min(best,abs(o2[k]-t)); if(best<0.004*sr2){good++; err+=best;} }
+    printf("   coupes:"); for(int k=1;k<c2;k++) printf(" %.3f",o2[k]/(double)sr2); printf("\n");
+    char m3[96]; snprintf(m3,96,"boucle 16 coups : %d/15 trouvés, %d coupes, écart moyen %.1f ms",good,c2-1,good?err/good*1000.0/sr2:0);
+    CHECK(good>=14 && c2-1<=16,m3);
+    // 8 s, 32 coups, 16 coupes max : les coupes couvrent tout le sample et prennent d'abord kicks et snares
+    std::vector<float> m2(2*n); for(int i=0;i<n;i++){ m2[i]=m[i]; m2[n+i]=m[i]; }
+    c2=sc_detect_onsets(m2.data(),2*n,sr2,o2,16,0.5f);
+    printf("   8s:"); for(int k=1;k<c2;k++) printf(" %.3f",o2[k]/(double)sr2); printf("\n");
+    int strong=0; for(int k=1;k<c2;k++){ int ph=((o2[k]+sr2/100)%(sr2))*4/sr2; if(ph==0||ph==2) strong++; }
+    snprintf(m3,96,"8 s, 16 coupes : dernière à %.1f s, %d/%d sur kick/snare",o2[c2-1]/(double)sr2,strong,c2-1);
+    CHECK(o2[c2-1]>6*sr2 && strong>=12,m3); }
+  // découpe calée sur les temps
+  { const int sr2=48000; std::mt19937 g(11); std::normal_distribution<float> nz(0,1);
+    auto makeLoop=[&](double bpm,int beats,double offset,bool ghosts){ double beat=60.0/bpm; int n=(int)((beats*beat+offset)*sr2);
+      std::vector<float> m(n,0.0f); for(int i=0;i<n;i++) m[i]=0.2f*sin(2*M_PI*49*i/sr2)+0.008f*nz(g);
+      float hp=0,lp=0;
+      auto hit=[&](double tsec,int kind,float amp){ int t=(int)(tsec*sr2); for(int i=0;i<sr2/5 && t+i<n;i++){ if(t+i<0) continue; double tt=(double)i/sr2; float x;
+        if(kind==0) x=0.9f*sin(2*M_PI*(50+120*exp(-tt*40))*tt)*exp(-tt*9);
+        else if(kind==1) x=(0.5f*nz(g)+0.3f*sin(2*M_PI*190*tt))*exp(-tt*22);
+        else { float w=nz(g); hp=0.6f*(hp+w-lp); lp=w; x=0.15f*hp*exp(-tt*60); }
+        m[t+i]+=amp*x; } };
+      for(int e=0;e<beats*2;e++){ double t=offset+e*beat/2; int b=e/2; bool on=(e%2==0);
+        if(on && b%2==0) hit(t,0,1); else if(on) hit(t,1,1); else hit(t,2,1);
+        if(ghosts && e%4==1) hit(t+beat/4,1,0.25f); }   // ghost snare en double croche
+      return m; };
+    auto check=[&](const char* name,double bpm,int beats,double offset,bool ghosts,float hint){
+      auto m=makeLoop(bpm,beats,offset,ghosts); int o[16]; float found=0;
+      int c=sc_detect_beat_slices(m.data(),(int)m.size(),sr2,hint,o,16,&found);
+      double beat=60.0/bpm; double step=beat/2; while((beats*beat)/step>16.01) step*=2; while((beats*beat)/(step/2)<=16.01) step/=2;
+      int good=0; double err=0; printf("   %s (%.1f bpm trouvé):",name,found);
+      for(int k=0;k<c;k++){ double t=o[k]/(double)sr2-offset; double q=std::round(t/step)*step; double e=fabs(t-q); printf(" %.3f",o[k]/(double)sr2);
+        if(e<0.003){good++; err+=e;} } printf("\n");
+      double oct=std::log2(found/bpm); oct-=std::round(oct);
+      char msg[128]; snprintf(msg,128,"%s : %d/%d coupes sur la grille (%.1f ms), tempo %.1f",name,good,c,good?err/good*1000:0,found);
+      CHECK(c>=std::min(15,(int)(beats*beat/step+0.5)-1) && good>=c-1 && fabs(oct)<0.02,msg); };
+    check("128 bpm 2 mesures",128,8,0,false,128);
+    check("128 bpm + ghost notes, tempo projet faux",128,8,0,true,120);
+    check("172 bpm 4 mesures, 40 ms avant le 1er temps",172,16,0.040,false,0);
+    check("95 bpm 1 mesure + ghost notes",95,4,0,true,0);
+    check("200 bpm 4 mesures",200,16,0,true,150);
+    check("130 bpm coupé n'importe où (1er temps à 110 ms)",130,7,0.110,true,0);
+    { auto m=makeLoop(140,64,0,true); int o[16]; float f=0; auto t0=std::chrono::steady_clock::now();
+      sc_detect_beat_slices(m.data(),(int)m.size(),sr2,0,o,16,&f);
+      double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+      char msg[96]; snprintf(msg,96,"27 s analysés en %.0f ms (%.1f bpm)",ms,f); CHECK(ms<3000 && fabs(f-140)<1,msg); }
+  }
   // slices (pad batterie) : chaque slice joue sa zone
   for(int fx=0;fx<16;fx++) sc_set_fx(c,fx,0);
   sc_set_playing(c,0); for(int p=0;p<64;p++){ sc_set_pad_param(c,p,SC_P_FILTER,0);} run(400,peak,bad);
@@ -91,7 +149,7 @@ int main(){
   sc_set_pad_param(c,0,SC_P_LOFI_BITS,4); sc_set_pad_param(c,0,SC_P_LOFI_RATE,4000); peak=0; bad=false; sc_trigger(c,0,1,0,-1); run(60,peak,bad);
   CHECK(!bad&&peak>0.1,"lofi"); sc_set_pad_param(c,0,SC_P_LOFI_BITS,24); sc_set_pad_param(c,0,SC_P_LOFI_RATE,192000); run(100,peak,bad);
   // delay : un son court doit laisser des échos
-  sc_set_pad_param(c,0,SC_P_DELAY,1); sc_set_global(c,SC_G_DELAY_FEEDBACK,0.5f); sc_set_pad_param(c,0,SC_P_END,0.05f);
+  sc_set_pad_param(c,0,SC_P_DELAY,1); sc_set_bus_param(c,1,SC_BUS_FEEDBACK,0.5f); sc_set_pad_param(c,0,SC_P_END,0.05f);
   sc_trigger(c,0,1,0,-1); run(20,peak,bad); run(30,peak,bad); peak=0; run(60,peak,bad);
   CHECK(peak>0.02,"échos du delay"); sc_set_pad_param(c,0,SC_P_DELAY,0); sc_set_pad_param(c,0,SC_P_END,1); run(800,peak,bad);
   // sidechain : pad 6 tenu (sample long en boucle de déclenchements), duck sur le pas 1
@@ -222,5 +280,113 @@ int main(){
     CHECK(sc_active_pads(c,0)==0,"stop coupe tous les sons");
     sc_set_pattern_length(c,0,16); }
   sc_destroy(c);
+  // resample : rendu hors temps réel dans une copie du moteur
+  { auto*b=sc_create(48000); const int n=4800; std::vector<float> L(n),R(n);
+    for(int i=0;i<n;i++){ L[i]=R[i]=0.5f*sin(i*0.05)*exp(-i/1500.0); }
+    sc_load_sample(b,3,L.data(),R.data(),n); sc_set_pad_sample(b,5,3); sc_set_pad_sample(b,6,3);
+    sc_set_tempo(b,120); sc_set_pattern_length(b,0,16);
+    for(int st:{0,4,8,12}) sc_set_step(b,0,5,st,1,0);
+    sc_set_step(b,0,6,2,1,0);
+    std::vector<float> oL(48000*30), oR(48000*30);
+    int f0=sc_bounce(b,5,0,-1,oL.data(),oR.data(),(int)oL.size());
+    char m[128]; snprintf(m,128,"resample son : %d frames (sample %d)",f0,n); CHECK(f0>=n && f0<n+48000/2,m);
+    int f1=sc_bounce(b,5,1,0,oL.data(),oR.data(),(int)oL.size());
+    int hits=0; for(int k=0;k<4;k++){ float pk=0; int t=k*24000; for(int i=t;i<t+600;i++) pk=std::max(pk,fabsf(oL[i])); if(pk>0.05f) hits++; }
+    float other=0; for(int i=12000;i<12600;i++) other=std::max(other,fabsf(oL[i]));  // pas 2 du pad 6 : absent
+    snprintf(m,128,"resample piste : %d frames (attendu 96000), %d/4 coups, pad voisin %.3f",f1,hits,other);
+    CHECK(f1==96000 && hits==4 && other<0.01f,m);
+    int f2=sc_bounce(b,5,2,0,oL.data(),oR.data(),(int)oL.size());
+    float pk2=0; for(int i=12000;i<12600;i++) pk2=std::max(pk2,fabsf(oL[i]));
+    snprintf(m,128,"resample pattern : %d frames, pad voisin présent (%.2f)",f2,pk2); CHECK(f2==96000 && pk2>0.05f,m);
+    CHECK(!sc_is_playing(b),"le moteur principal n'est pas lancé par le resample");
+    sc_destroy(b); }
+  // bus d'effets : convolution exacte, reverb, delay calé, routage, charge
+  { // convolution partitionnée = convolution directe (décalée de B samples)
+    dsp::ConvIR ir; std::mt19937 g(3); std::uniform_real_distribution<float> u(-1,1);
+    const int irn=3000, xn=6000; std::vector<float> h(irn), hr(irn), x(xn);
+    for(int i=0;i<irn;i++){ h[i]=u(g)*expf(-i/800.0f); hr[i]=u(g)*expf(-i/500.0f);} for(int i=0;i<xn;i++) x[i]=u(g);
+    ir.build(h.data(),hr.data(),irn); dsp::Convolver cv; cv.init(irn);
+    std::vector<float> yl(xn+2048,0), yr(xn+2048,0); std::vector<float> xin(xn+2048,0); for(int i=0;i<xn;i++) xin[i]=x[i];
+    int pos=0; int chunks[]={128,77,256,1,500,1024}; int ci=0;
+    while(pos<(int)xin.size()){ int n=std::min(chunks[ci++%6],(int)xin.size()-pos); cv.process(&xin[pos],&yl[pos],&yr[pos],n,&ir); pos+=n; }
+    double maxErr=0, maxRef=0; const int B=dsp::ConvIR::B;
+    for(int i=0;i<xn;i++){ double ref=0, refr=0; for(int k=0;k<irn && k<=i;k++){ ref+=h[k]*x[i-k]; refr+=hr[k]*x[i-k]; }
+      maxErr=std::max(maxErr,std::max(fabs(yl[i+B]-ref),fabs(yr[i+B]-refr))); maxRef=std::max(maxRef,fabs(ref)); }
+    char m[128]; snprintf(m,128,"convolution partitionnée : erreur max %.2e (signal %.1f)",maxErr,maxRef); CHECK(maxErr<1e-3*maxRef,m); }
+  { std::vector<float> L(48000*4),R(48000*4); bool okIR=true;
+    for(int t=0;t<8;t++){ int n=sc_make_ir(t,2.0f,48000,L.data(),R.data(),(int)L.size()); double e=0; for(int i=0;i<n;i++){ if(!std::isfinite(L[i])||!std::isfinite(R[i])) okIR=false; e+=L[i]*L[i]+R[i]*R[i]; } if(n<90000||fabs(e-0.5)>0.01) okIR=false; }
+    CHECK(okIR,"8 réponses intégrées : finies, normalisées"); }
+  { auto*b=sc_create(48000); const int n=480; std::vector<float> L(n,0),R(n,0); for(int i=20;i<30;i++) L[i]=R[i]=1;  // clic de 10 samples
+    sc_load_sample(b,0,L.data(),R.data(),n); sc_set_pad_sample(b,0,0); sc_set_pad_param(b,0,SC_P_ATTACK,0);
+    sc_set_pad_param(b,0,SC_P_GAIN,0.0001f);  // son direct presque muet : on n'entend que le bus
+    std::vector<float> ol(48000*3), orr(48000*3);
+    auto render=[&](int frames){ for(int p=0;p<frames;p+=256) sc_render(b,&ol[p],&orr[p],std::min(256,frames-p)); };
+    // reverb (bus 0) : la queue décroît à peu près à la vitesse demandée
+    sc_set_bus_param(b,0,SC_BUS_DECAY,1.0f); sc_set_pad_param(b,0,SC_P_REVERB,1); sc_set_pad_param(b,0,SC_P_GAIN,1); 
+    sc_set_pad_param(b,0,SC_P_REVERB,1);
+    sc_trigger(b,0,1,0,-1); render(48000*2);
+    auto rms=[&](double a,double z){ double e=0; int i0=(int)(a*48000), i1=(int)(z*48000); for(int i=i0;i<i1;i++) e+=ol[i]*ol[i]+orr[i]*orr[i]; return sqrt(e/(i1-i0)); };
+    double r1=rms(0.15,0.25), r2=rms(0.65,0.75); double db=20*log10(r1/std::max(1e-12,r2));
+    char m[128]; snprintf(m,128,"reverb 1 s : %.1f dB perdus en 0,5 s (attendu ~30)",db); CHECK(db>20 && db<42,m);
+    // gel : la queue tient sans exploser
+    sc_trigger(b,0,1,0,-1); for(int p=0;p<4800;p+=256) sc_render(b,&ol[p],&orr[p],256); sc_set_bus_param(b,0,SC_BUS_FREEZE,1); render(48000*2);
+    double f1=rms(0.2,0.6), f2=rms(1.4,1.9); snprintf(m,128,"gel : %.3f → %.3f",f1,f2); CHECK(f2>0.3*f1 && f2<3*f1 && std::isfinite(f2),m);
+    sc_set_bus_param(b,0,SC_BUS_FREEZE,0); sc_set_pad_param(b,0,SC_P_REVERB,0); sc_set_bus_param(b,0,SC_BUS_DECAY,0.2f); render(48000*3);
+    // delay (bus 1) synchro : 3 pas à 120 bpm = 375 ms
+    sc_set_tempo(b,120); sc_set_pad_param(b,0,SC_P_GAIN,1); sc_set_pad_param(b,0,SC_P_DELAY,1); sc_set_bus_param(b,1,SC_BUS_MOD,0);
+    sc_trigger(b,0,1,0,-1); render(48000);
+    int at=0; float best=0; for(int i=4800;i<30000;i++) if(fabsf(ol[i])>best){best=fabsf(ol[i]); at=i;} int d0=0; float db0=0; for(int i=0;i<4800;i++) if(fabsf(ol[i])>db0){db0=fabsf(ol[i]); d0=i;} at-=d0-20;
+    snprintf(m,128,"delay 3 pas : premier écho à %.1f ms (%.2f)",(at-20)/48.0,best); CHECK(abs(at-20-18000)<60 && best>0.1f,m);
+    sc_set_pad_param(b,0,SC_P_DELAY,0); render(48000*3);
+    // convolution sur le bus 3, le pad n'envoie que là
+    std::vector<float> irL(48000),irR(48000); int irn=sc_make_ir(1,1.0f,48000,irL.data(),irR.data(),48000);
+    sc_set_bus_type(b,3,SC_BUS_CONVO); sc_set_bus_ir(b,3,irL.data(),irR.data(),irn); sc_set_bus_param(b,3,SC_BUS_PREDELAY,0);
+    sc_set_pad_param(b,0,SC_P_REVERB_BUS,3); sc_set_pad_param(b,0,SC_P_REVERB,1); sc_set_pad_param(b,0,SC_P_GAIN,1);
+    sc_trigger(b,0,1,0,-1); render(48000);
+    double c1=rms(0.05,0.3); snprintf(m,128,"convolution sur le bus 3 : queue %.4f",c1); CHECK(c1>0.001 && std::isfinite(c1),m);
+    // charge : 8 bus (2 convolutions de 4 s) qui reçoivent tous
+    std::vector<float> ir4L(48000*4),ir4R(48000*4); int n4=sc_make_ir(3,4.0f,48000,ir4L.data(),ir4R.data(),48000*4);
+    for(int k=0;k<8;k++){ int ty = k<3?SC_BUS_REVERB:(k<6?SC_BUS_DELAY:SC_BUS_CONVO); sc_set_bus_type(b,k,ty); if(ty==SC_BUS_CONVO) sc_set_bus_ir(b,k,ir4L.data(),ir4R.data(),n4);
+      sc_set_pad_sample(b,10+k,0); sc_set_pad_param(b,10+k,SC_P_REVERB,0.5f); sc_set_pad_param(b,10+k,SC_P_REVERB_BUS,k); }
+    for(int k=0;k<8;k++) sc_trigger(b,10+k,1,0,-1);
+    auto t0=std::chrono::steady_clock::now(); render(48000*3); double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    snprintf(m,128,"8 bus actifs (dont 2 convolutions de 4 s) : %.1f %% CPU",ms/30.0);
+#if defined(__SANITIZE_ADDRESS__)
+    printf("   (charge non vérifiée sous sanitizer) %s\n",m);
+#else
+    CHECK(ms/30.0<25,m);
+#endif
+    sc_set_bus_type(b,3,SC_BUS_OFF); sc_collect_garbage(b); render(1024); sc_collect_garbage(b);
+    sc_destroy(b); }
+  // synthé de basse v2 : stabilité de tous les filtres au maximum, glissando dans le moteur
+  { float maxAbs=0; bool fin=true;
+    for(int ft=0;ft<4;ft++) for(int dt=0;dt<3;dt++){
+      float v[SC_B_COUNT]={0,30,1,1,0,0,20,200,1,1,300,1,600,0.2f,0,1,2, (float)ft,0.3f,7,40,1,1,0,1,(float)dt,2,1,0,1,1,1,1,12,300,-1,1,20};
+      std::vector<float> o(48000); int n=sc_render_bass(v,SC_B_COUNT,48000,0,o.data(),48000);
+      for(int i=0;i<n;i++){ if(!std::isfinite(o[i])) fin=false; maxAbs=std::max(maxAbs,fabsf(o[i])); } }
+    char m[96]; snprintf(m,96,"basse v2 : 12 combinaisons extrêmes finies, crête %.2f",maxAbs); CHECK(fin && maxAbs<4,m);
+    float v1[17]={0,8,0.5f,0,0,7,25,250,0.35f,0.75f,90,1,220,0.45f,0,0.7f,1}; std::vector<float> o(48000);
+    CHECK(sc_render_bass(v1,17,48000,0,o.data(),48000)>1000,"réglage v1 (17 valeurs) toujours accepté");
+    auto*b=sc_create(48000); float g[SC_B_COUNT]={2,0,0,0,0,0,20,8000,0,0,100,1,1500,0,0,0,1, 0,0.5f,1,0,0,0,120,0,0,2,0,0,1,0,0,0,0,300,0,0,20};
+    sc_set_pad_bass(b,2,g,SC_B_COUNT); std::vector<float> L(48000),R(48000);
+    sc_trigger(b,2,0.7f,0,-1); for(int p=0;p<4800;p+=256) sc_render(b,&L[p],&R[p],256);
+    sc_trigger(b,2,0.7f,12,-1); for(int p=0;p<48000;p+=256) sc_render(b,&L[p],&R[p],std::min(256,48000-p));
+    auto zc=[&](int a,int z){ int c=0; for(int i=a+1;i<z;i++) if((L[i-1]<0)!=(L[i]<0)) c++; return c*48000.0/(2.0*(z-a)); };
+    double fEarly=zc(0,1200), fLate=zc(24000,36000); int voices=0; int counts[16]; sc_pad_voice_counts(b,0,counts); voices=counts[2];
+    snprintf(m,96,"glissando : %.0f Hz → %.0f Hz, %d voix",fEarly,fLate,voices); CHECK(fLate>1.8*65 && fLate<2.2*65 && voices==1,m);
+    sc_destroy(b); }
+  // effet reverse (comme le PO-33) : chaque son déclenché pendant l'effet joue à l'envers
+  { auto*b=sc_create(48000); const int n=9600; std::vector<float> L(n),R(n);
+    for(int i=0;i<n;i++) L[i]=R[i]=0.8f*sinf(i*0.2f)*(float)i/n;  // le son monte
+    sc_load_sample(b,0,L.data(),R.data(),n); sc_set_pad_sample(b,0,0); sc_set_pad_param(b,0,SC_P_ATTACK,0);
+    std::vector<float> oL(48000),oR(48000);
+    auto env=[&](int a,int z){ float m=0; for(int i=a;i<z;i++) m=std::max(m,fabsf(oL[i])); return m; };
+    sc_trigger(b,0,1,0,-1); for(int p=0;p<9600;p+=256) sc_render(b,&oL[p],&oR[p],256);
+    float fwdStart=env(200,1500), fwdEnd=env(8000,9400);
+    sc_set_fx(b,SC_FX_REVERSE,1); sc_trigger(b,0,1,0,-1); for(int p=0;p<9600;p+=256) sc_render(b,&oL[p],&oR[p],256);
+    float revStart=env(200,1500), revEnd=env(8000,9400); sc_set_fx(b,SC_FX_REVERSE,0);
+    char m[128]; snprintf(m,128,"reverse : normal %.2f→%.2f, avec l'effet %.2f→%.2f",fwdStart,fwdEnd,revStart,revEnd);
+    CHECK(fwdStart<fwdEnd && revStart>revEnd*2,m);
+    sc_destroy(b); }
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }

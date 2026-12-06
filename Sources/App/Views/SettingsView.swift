@@ -74,29 +74,6 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Reverb · delay") {
-                    ParamSlider(title: "Reverb", value: global(\.reverbDecay), range: 0.3...10) { v in
-                        String(format: "%.1f s", v)
-                    }
-                    ParamSlider(title: "Amorti", value: global(\.reverbDamp), range: 0...0.9) { v in
-                        String(format: "%.0f %%", v / 0.9 * 100)
-                    }
-                    Picker("Delay", selection: delaySteps) {
-                        ForEach(Self.delayChoices.indices, id: \.self) { idx in
-                            Text(Self.delayChoices[idx].0).tag(Self.delayChoices[idx].1)
-                        }
-                    }
-                    ParamSlider(title: "Réinjection", value: global(\.delayFeedback), range: 0...0.95) { v in
-                        String(format: "%.0f %%", v * 100)
-                    }
-                    ParamSlider(title: "Ton", value: global(\.delayTone), range: 0...1) { v in
-                        String(format: "%.0f Hz", 500 * powf(36, v))
-                    }
-                    Toggle("Ping-pong", isOn: Binding(get: { state.project.delayPingPong }, set: {
-                        state.project.delayPingPong = $0
-                        state.applyGlobals()
-                    }))
-                }
 
                 Section("Apparence") {
                     Picker("Thème", selection: $state.appearance) {

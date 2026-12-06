@@ -62,10 +62,50 @@ enum {
     SC_P_LOOP_END,     // fin de la boucle, 0..1 du sample
     SC_P_HOLD_STEPS,   // durée d'une note en boucle ou en grain : 0 = tant que le pad est tenu
                        // (séquenceur : SC_P_SYNC en grain, sinon 16 pas), sinon N pas
+    SC_P_REVERB_BUS,   // bus qui reçoit l'envoi reverb (0..SC_NUM_BUSES-1)
+    SC_P_DELAY_BUS,    // bus qui reçoit l'envoi delay
     SC_P_COUNT
 };
 
-// Réglages globaux des bus (sc_set_global).
+// --- Bus d'effets (onglet mix) ------------------------------------------------
+enum { SC_NUM_BUSES = 8, SC_MAX_IR_FRAMES = 4 * 48000 };
+// Types de bus (sc_set_bus_type).
+enum { SC_BUS_OFF = -1, SC_BUS_REVERB = 0, SC_BUS_CONVO = 1, SC_BUS_DELAY = 2 };
+// Réglages d'un bus (sc_set_bus_param).
+enum {
+    SC_BUS_LEVEL = 0,   // retour 0..1.5
+    SC_BUS_LOWCUT,      // Hz 20..2000 (delay : dans la boucle)
+    SC_BUS_HIGHCUT,     // Hz 500..20000 (delay : dans la boucle)
+    SC_BUS_WIDTH,       // stéréo 0..1.5
+    SC_BUS_DUCK,        // le retour baisse quand le son envoyé joue, 0..1
+    SC_BUS_PREDELAY,    // ms 0..250 (reverb, convolution)
+    SC_BUS_SIZE,        // 0..1 (reverb)
+    SC_BUS_DECAY,       // s 0.2..30 (reverb)
+    SC_BUS_DAMP,        // amortissement des aigus 0..1 (reverb)
+    SC_BUS_DIFFUSION,   // 0..1 (reverb)
+    SC_BUS_MOD,         // 0..1 (reverb : modulation de la queue ; delay : wow & flutter)
+    SC_BUS_FREEZE,      // 0/1 (reverb)
+    SC_BUS_TIME,        // pas 0.25..16 (delay synchro)
+    SC_BUS_TIME_MS,     // ms 1..2000 (delay libre)
+    SC_BUS_SYNC,        // 0/1 (delay)
+    SC_BUS_FEEDBACK,    // 0..1.1 (delay)
+    SC_BUS_PINGPONG,    // 0/1 (delay)
+    SC_BUS_DRIVE,       // saturation à bande 0..1 (delay)
+    SC_BUS_MUTE,        // 0/1
+    SC_BUS_COUNT
+};
+void sc_set_bus_type(SamplerCore *core, int bus, int type);  // alloue : thread UI
+int sc_get_bus_type(SamplerCore *core, int bus);
+void sc_set_bus_param(SamplerCore *core, int bus, int param, float value);
+// Réponse impulsionnelle d'un bus de convolution (copiée et préparée ; NULL = aucune).
+void sc_set_bus_ir(SamplerCore *core, int bus, const float *left, const float *right, int frames);
+// Réponses intégrées : 0 pièce, 1 hall, 2 plate, 3 cathédrale, 4 ressort, 5 tôle, 6 lo-fi, 7 inversée.
+int sc_make_ir(int type, float seconds, double sampleRate, float *outL, float *outR, int maxFrames);
+// Niveau de sortie d'un bus depuis le dernier appel (crête), pour l'affichage.
+float sc_bus_peak(SamplerCore *core, int bus);
+
+// Réglages globaux (sc_set_global). Ne servent plus qu'au « reverb throw » du master ;
+// la reverb et le delay des pads passent par les bus.
 enum {
     SC_G_REVERB_DECAY = 0,  // secondes (RT60)
     SC_G_REVERB_DAMP,       // 0..1
@@ -122,6 +162,8 @@ void sc_set_pad_poly(SamplerCore *core, int pad, int voices);
 // Nombre de voix qui sonnent pour les 16 pads d'une banque (out16 : 16 entiers).
 void sc_pad_voice_counts(SamplerCore *core, int bank, int *out16);
 // Débuts des slices, en fraction 0..1 de la longueur du sample, triés.
+// Fin propre à chaque slice (0..1, 0 = jusqu'à la slice suivante). À appeler après sc_set_pad_slices.
+void sc_set_pad_slice_ends(SamplerCore *core, int pad, const float *ends, int count);
 void sc_set_pad_slices(SamplerCore *core, int pad, const float *starts, int count);
 // Transposition de tout le projet, en demi-tons.
 void sc_set_global_pitch(SamplerCore *core, float semitones);
@@ -222,18 +264,51 @@ enum {
     SC_B_REVERSE,       // 1 = enveloppe inversée (reverse bass)
     SC_B_DRIVE,         // 0..1
     SC_B_LEVEL,         // 0..2
+    // v2
+    SC_B_FILTER_TYPE,   // 0 ladder 24 dB, 1 diode (303), 2 12 dB chaud, 3 passe-bande
+    SC_B_PWM,           // largeur d'impulsion du carré 0.05..0.95
+    SC_B_UNISON,        // voix de l'oscillateur 1 : 1..7
+    SC_B_SPREAD,        // écart de l'unisson, cents 0..60
+    SC_B_DRIFT,         // dérive analogique 0..1
+    SC_B_ACCENT,        // accent (vélocité > 80 %) 0..1
+    SC_B_GLIDE,         // glissando ms (notes qui se chevauchent)
+    SC_B_FOLD,          // repliement d'onde 0..1
+    SC_B_DRIVE_TYPE,    // 0 lampe, 1 dure, 2 fuzz
+    SC_B_LFO_RATE,      // pas par cycle (synchro) ou Hz
+    SC_B_LFO_DEPTH,     // 0..1
+    SC_B_LFO_DEST,      // 0 filtre, 1 hauteur, 2 volume, 3 largeur d'impulsion
+    SC_B_LFO_SYNC,      // 0/1
+    SC_B_NOISE,         // bruit avant le filtre 0..1
+    SC_B_KEYTRACK,      // le filtre suit la note 0..1
+    SC_B_SUB_OCT,       // 0 sub sur la fondamentale, 1 une octave en dessous
+    SC_B_DIVE,          // plongée de hauteur, demi-tons
+    SC_B_DIVE_TIME,     // ms
+    SC_B_OSC2_OCT,      // octave du 2e oscillateur -2..2
+    SC_B_OSC2_LEVEL,    // 0..1 (-1 = selon le désaccord, comme la v1)
+    SC_B_HPF,           // coupe-bas du corps (avant le sub), Hz
     SC_B_COUNT
 };
-// Fait jouer le pad par le synthé de basse (params = SC_B_COUNT valeurs), ou le rend au sample (params = NULL).
+// Fait jouer le pad par le synthé de basse (params = SC_B_COUNT valeurs, ou 17 pour un réglage v1 :
+// le reste prend les valeurs par défaut), ou le rend au sample (params = NULL).
 void sc_set_pad_bass(SamplerCore *core, int pad, const float *params, int count);
 // Calcule une note de basse hors temps réel (aperçu, export). Renvoie le nombre de frames.
 int sc_render_bass(const float *params, int count, double sampleRate, float semitones, float *out, int maxFrames);
+
+// --- Resample (thread UI) -------------------------------------------------
+// Rend hors temps réel, dans une copie du moteur (la lecture en cours n'est pas touchée) :
+// source 0 = un coup du pad (jusqu'à la fin des queues), 1 = la piste du pad dans le pattern,
+// 2 = tout le pattern (une boucle exacte). pattern = -1 : pattern en cours. Renvoie le nombre de frames.
+int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, float *outR, int maxFrames);
 
 // --- Analyse (thread UI) --------------------------------------------------
 // Détecte les attaques d'un signal mono. Écrit les positions (en frames)
 // dans out, la première est toujours 0. Renvoie le nombre trouvé.
 int sc_detect_onsets(const float *mono, int frames, double sampleRate, int *out, int maxOut,
                      float sensitivity);
+// Découpe calée sur les temps du sample : tempo estimé (bpmHint = tempo du projet, 0 = aucun),
+// grille de temps/croches/doubles recalée sur les attaques. Écrit le tempo trouvé dans bpmOut.
+int sc_detect_beat_slices(const float *mono, int frames, double sampleRate, float bpmHint, int *out, int maxOut,
+                          float *bpmOut);
 
 #ifdef __cplusplus
 }
