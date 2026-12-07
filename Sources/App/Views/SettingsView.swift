@@ -13,6 +13,8 @@ struct SettingsView: View {
     @State private var askMix = false
     @State private var mixChain = false
     @State private var stemFiles: StemFiles?
+    @State private var askVideo = false
+    @State private var videoChain = false
 
     struct StemFiles: Identifiable {
         let urls: [URL]
@@ -25,6 +27,13 @@ struct SettingsView: View {
 
     private var swing: Binding<Float> {
         Binding(get: { state.project.swing }, set: { state.setSwing($0) })
+    }
+
+    private var clipSoft: Binding<Float> {
+        Binding(get: { state.project.clipSoft }, set: {
+            state.project.clipSoft = $0
+            state.applyGlobals()
+        })
     }
 
     private var transpose: Binding<Float> {
@@ -85,6 +94,12 @@ struct SettingsView: View {
                     }
                 }
 
+
+                Section("Clipper") {
+                    ParamSlider(title: "Knee", value: clipSoft, range: 0...1) { v in
+                        v < 0.05 ? "hard" : String(format: "%.0f %%", v * 100)
+                    }
+                }
 
                 Section("Appearance") {
                     Picker("Theme", selection: $state.appearance) {
@@ -163,10 +178,20 @@ struct SettingsView: View {
                         Button("Stems · chain") { startStems(chain: true) }
                             .disabled(state.exporting)
                     }
+                    Button("Video · pattern \(state.pattern + 1)") { startVideo(chain: false) }
+                        .disabled(state.exporting)
+                    if !state.project.chain.isEmpty && state.project.chainOn {
+                        Button("Video · chain") { startVideo(chain: true) }
+                            .disabled(state.exporting)
+                    }
                     if state.exporting {
                         HStack {
                             ProgressView()
-                            Text("rendering…").foregroundStyle(Theme.dim)
+                            if let p = state.videoProgress {
+                                Text("rendering… \(Int(p * 100)) %").foregroundStyle(Theme.dim)
+                            } else {
+                                Text("rendering…").foregroundStyle(Theme.dim)
+                            }
                         }
                     }
                 }
@@ -202,6 +227,19 @@ struct SettingsView: View {
                 Button("WAV") { exportMix(m4a: false) }
                 Button("M4A") { exportMix(m4a: true) }
             }
+            .alert("Video", isPresented: $askVideo) {
+                TextField("name", text: $stemsName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                ForEach(VisKind.allCases) { kind in
+                    Button(kind.rawValue) {
+                        state.exportVideo(chain: videoChain, kind: kind, name: stemsName) { url in
+                            if let url { stemFiles = StemFiles(urls: [url]) }
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
             .sheet(item: $stemFiles) { files in
                 ExportPicker(urls: files.urls).ignoresSafeArea()
             }
@@ -221,6 +259,12 @@ struct SettingsView: View {
         mixChain = chain
         stemsName = state.project.name
         askMix = true
+    }
+
+    private func startVideo(chain: Bool) {
+        videoChain = chain
+        stemsName = state.project.name
+        askVideo = true
     }
 
     private func exportMix(m4a: Bool) {

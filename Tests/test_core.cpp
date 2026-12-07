@@ -28,7 +28,7 @@ int main(){
   sc_trigger(c,0,1,0,-1); run(10,peak,bad); CHECK(peak>0.3,"le pad 0 sonne");
   // live pads with all params
   peak=0; for(int p=0;p<6;p++) sc_trigger(c,p,1,0,-1); run(200,peak,bad);
-  CHECK(!bad,"pas de NaN"); CHECK(peak<=0.98,"limiteur : crête <= -0,2 dBFS");
+  CHECK(!bad,"pas de NaN"); { char pm[80]; snprintf(pm,80,"clipper : crête %.3f <= -0,1 dBFS",peak); CHECK(peak<=0.9901,pm); }
   // sequencer: 4 on the floor on pad 0
   for(int s=0;s<16;s+=4) sc_set_step(c,0,0,s,1,0);
   sc_set_tempo(c,150); sc_set_playing(c,1);
@@ -190,10 +190,26 @@ int main(){
   sc_set_playing(c,0);
   // --- lot 3 : synthé de kick
   { std::vector<float> k(48000*3); float kp[SC_K_COUNT]={62,48,26,700,0.85f,0.6f,3,0.95f,0.66f,0.8f};
-    int nk=sc_render_kick(kp,SC_K_COUNT,48000,k.data(),(int)k.size()); float pk=0; bool nan=false;
+    int nk=sc_render_kick(kp,10,48000,k.data(),(int)k.size()); float pk=0; bool nan=false;
     for(int i=0;i<nk;i++){ pk=std::max(pk,fabsf(k[i])); if(!std::isfinite(k[i])) nan=true; }
     CHECK(nk>30000 && !nan && pk>0.9f && pk<0.95f,"kick gabber calculé et normalisé");
     CHECK(sc_load_sample(c,2,k.data(),k.data(),nk)==1,"kick chargé comme sample"); }
+  { // kick : tail tone, hardstyle / zaag, courbe de volume
+    auto rk=[&](std::vector<float> v){ v.resize(SC_K_COUNT,1.0f); std::vector<float> o(48000*3); int n=sc_render_kick(v.data(),SC_K_COUNT,48000,o.data(),(int)o.size()); o.resize(std::max(0,n)); return o; };
+    std::vector<float> base={65.41f,40,35,650,0.55f,0.4f,2,0.6f,0.62f,0.4f, 0,0,0,1000,0, 400};
+    auto hf=[&](const std::vector<float>&o,int a,int b){ double e=0,t=0; for(int i=a+1;i<b;i++){ double d=o[i]-o[i-1]; e+=d*d; t+=o[i]*o[i]; } return e/(t+1e-12); };
+    auto plain=rk(base); auto dark=base; dark[SC_K_TAIL_TONE]=0.8f; auto d2=rk(dark);
+    char mk2[140]; snprintf(mk2,140,"tail tone : aigus de la queue %.4f -> %.4f, attaque %.3f -> %.3f",hf(plain,9600,24000),hf(d2,9600,24000),hf(plain,0,480),hf(d2,0,480));
+    CHECK(hf(d2,9600,24000)<0.5*hf(plain,9600,24000) && hf(d2,0,480)>0.5*hf(plain,0,480),mk2);
+    std::vector<float> hs={65.41f,46,16,620,0.75f,0.15f,3,0.75f,0.75f,0.3f,0.35f,0.2f,0.8f,1300,9,400};
+    std::vector<float> zg={65.41f,44,18,650,0.85f,0.15f,2,0.9f,0.64f,0.2f,0.3f,1.0f,0.7f,900,12,400};
+    for(auto *pp: {&hs,&zg}){ auto o=rk(*pp); float pk=0; bool nn=false; for(float x:o){ pk=std::max(pk,std::fabs(x)); if(!std::isfinite(x)) nn=true; }
+      snprintf(mk2,140,"kick %s : %zu échantillons, crête %.2f", pp==&hs?"hardstyle":"zaag", o.size(), pk); CHECK(!nn && o.size()>20000 && pk>0.9f && pk<0.95f,mk2); }
+    auto bounce=base; bounce.resize(SC_K_COUNT,1.0f); for(int i=0;i<32;i++) bounce[SC_K_SHAPE0+i]= i<8 ? 1-0.95f*i/8 : 1.0f;
+    auto ob=rk(bounce); auto lvl=[&](const std::vector<float>&o,int a){ float m=0; for(int i=a;i<a+480;i++) m=std::max(m,std::fabs(o[i])); return m; };
+    // un temps = 400 ms ; point 6 (creux) vers 73 ms, point 9 (remonté) vers 112 ms
+    snprintf(mk2,140,"courbe de volume : creux %.2f puis %.2f (sans courbe %.2f)",lvl(ob,3500),lvl(ob,5600),lvl(plain,3500));
+    CHECK(lvl(ob,3500)<0.4f*lvl(plain,3500) && lvl(ob,5600)>0.6f*lvl(plain,5600),mk2); }
   // --- lot 3b : synthé de basse en temps réel
   { float bp[SC_B_COUNT]={0,10,0.5f,0.4f,0,12,15,350,0.45f,0.8f,80,1,200,0.5f,0,0.75f,1};
     sc_set_pad_bass(c,20,bp,SC_B_COUNT); sc_set_playing(c,0); run(100,peak,bad);
@@ -308,11 +324,45 @@ int main(){
     { int lpA=0,hpB=0,lpB=0,hpA=0; for(int st=0;st<8;st++){ int m2=sc_get_fx_automation(c,0,st); lpA+=!!(m2&(1<<SC_FX_LOWPASS)); hpA+=!!(m2&(1<<SC_FX_HIGHPASS)); }
       for(int st=8;st<16;st++){ int m2=sc_get_fx_automation(c,0,st); lpB+=!!(m2&(1<<SC_FX_LOWPASS)); hpB+=!!(m2&(1<<SC_FX_HIGHPASS)); }
       snprintf(m,96,"fx sur 16 pas : lp %d/%d hp %d/%d (1re/2e moitié)",lpA,lpB,hpA,hpB); CHECK(lpA>=3&&lpB==0&&hpA==0&&hpB>=3,m); }
+    CHECK(sc_get_fx_len(c,0)==16,"longueur fx = plus longue séquence");
+    CHECK(sc_get_fx_step(c)>=0&&sc_get_fx_step(c)<16,"pas fx en lecture");
+    // fx roll : un fx posé à la main sur un pas rejoue sur ce pas
+    sc_clear_fx_automation(c,0); sc_set_fx_automation(c,0,12,1<<SC_FX_LOWPASS);
+    { bool seen=false, other=false; for(int b=0;b<400;b++){ sc_render(c,ol.data(),orr.data(),256);
+        int st=sc_get_fx_step(c); int a2=sc_get_active_fx(c); if(st==12&&(a2&(1<<SC_FX_LOWPASS))) seen=true; if(st!=12&&st>=0&&(a2&(1<<SC_FX_LOWPASS))) other=true; }
+      CHECK(seen&&!other,"fx roll : fx posé sur le pas 12 seulement"); }
+    sc_clear_fx_automation(c,0);
     sc_set_track_length(c,0,0,0);
     // bouton stop : tout se tait
     sc_set_playing(c,0); for(int p=0;p<8;p++) sc_trigger(c,p,1,0,-1); run(4,peak,bad); sc_stop_all(c); run(4,peak,bad);
     CHECK(sc_active_pads(c,0)==0,"stop coupe tous les sons");
     sc_set_pattern_length(c,0,16); }
+  { // coupure anticipée : un pad mono long est à 0 juste avant son coup suivant
+    auto *k=sc_create(48000); const int N=48000; std::vector<float> a(N);
+    for(int i=0;i<N;i++) a[i]=0.5f*std::sin(2*M_PI*100*i/48000.0);
+    sc_load_sample(k,0,a.data(),a.data(),N); sc_set_pad_sample(k,0,0);
+    sc_set_step(k,0,0,0,1,0); sc_set_step(k,0,0,2,1,0); sc_set_tempo(k,120); sc_set_playing(k,1);
+    std::vector<float> out, bl(64), br(64);
+    for(int b=0;b<400;b++){ sc_render(k,bl.data(),br.data(),64); out.insert(out.end(),bl.begin(),bl.end()); }
+    // pas de 6000 échantillons à 120 BPM : le 2e coup tombe à 12000
+    // le 2e coup tombe vers 12000 (pas de 6000 à 120 BPM) : il doit y avoir un creux quasi nul juste avant
+    float gap=1; int at=-1; for(int i=11500;i<12500;i++){ float m=0; for(int j=i;j<i+24;j++) m=std::max(m,std::fabs(out[j])); if(m<gap){gap=m; at=i;} }
+    float after=0; for(int i=at+24;i<at+400;i++) after=std::max(after,std::fabs(out[i]));
+    float body=0; for(int i=at-1500;i<at-1000;i++) body=std::max(body,std::fabs(out[i]));
+    char m2[140]; snprintf(m2,140,"kick précédent à 0 avant le suivant (creux %.4f vers %d, corps %.2f, après %.2f)",gap,at,body,after);
+    CHECK(gap<0.01f&&body>0.3f&&after>0.3f,m2);
+    sc_destroy(k); }
+  { // repères de l'export vidéo
+    auto *k=sc_create(48000); const int N=12000; std::vector<float> a(N);
+    for(int i=0;i<N;i++) a[i]=0.8f*std::sin(2*M_PI*55*i/48000.0)*std::exp(-i/4000.0);
+    sc_load_sample(k,0,a.data(),a.data(),N); sc_set_pad_sample(k,0,0);
+    for(int st=0;st<16;st+=4) sc_set_step(k,0,0,st,1,0); sc_set_tempo(k,120);
+    const int fr=sc_stem_frames(k,0,0)+48000; std::vector<float> L(fr),R(fr); const int nb=fr/256+1;
+    std::vector<int> stp(nb,-2); std::vector<unsigned> fxm(nb), hit(nb*SC_VIS_NUM_HITS);
+    int n=sc_bounce_mix_timeline(k,0,0,48000,L.data(),R.data(),fr,stp.data(),fxm.data(),hit.data(),nb);
+    unsigned kicks=hit[((n-1)/256)*SC_VIS_NUM_HITS+SC_VIS_KICK]; int maxStep=0; for(int b=0;b<n/256;b++) maxStep=std::max(maxStep,stp[b]);
+    char mt[120]; snprintf(mt,120,"export vidéo : %d échantillons, %u kicks repérés, dernier pas %d",n,kicks,maxStep);
+    CHECK(n>90000 && kicks==4 && maxStep==15,mt); sc_destroy(k); }
   sc_destroy(c);
   // resample : rendu hors temps réel dans une copie du moteur
   { auto*b=sc_create(48000); const int n=4800; std::vector<float> L(n),R(n);
@@ -621,7 +671,7 @@ snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4
     { auto*b=mk(); sc_set_fx(b,SC_FX_PITCH_DIVE,1); auto L=take(b,96000); double f0=zc(L,1000,4000), f1=zc(L,60000,90000);
       snprintf(m,128,"pitch dive : %.0f Hz → %.0f Hz (une octave)",f0,f1); CHECK(f0>180 && f1>95 && f1<125,m); sc_destroy(b); }
     { std::vector<float> k(48000*3); float kp[SC_K_COUNT]={62,48,26,700,0.85f,0.6f,3,0.95f,0.66f,0.8f};
-      int nk=sc_render_kick(kp,SC_K_COUNT,48000,k.data(),(int)k.size());
+      int nk=sc_render_kick(kp,10,48000,k.data(),(int)k.size());
       auto*b=sc_create(48000); sc_load_sample(b,0,k.data(),k.data(),nk); sc_set_pad_sample(b,5,0); sc_set_playing(b,0);
       sc_set_fx(b,SC_FX_REVERSE,1); sc_trigger(b,5,1,0,-1); std::vector<float> L(nk+4800),R(nk+4800);
       for(int p=0;p<(int)L.size();p+=256) sc_render(b,&L[p],&R[p],std::min(256,(int)L.size()-p));

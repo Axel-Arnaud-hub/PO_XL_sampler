@@ -160,7 +160,13 @@ struct ContextBarView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Spacer()
-                PillButton(title: "edit", on: state.fxEditMode, accent: accent) { state.fxEditMode.toggle() }
+                PillButton(title: "roll", on: state.fxRollView, accent: accent) {
+                    state.fxRollView.toggle()
+                    if state.fxRollView { state.fxEditMode = false }
+                }
+                if !state.fxRollView {
+                    PillButton(title: "edit", on: state.fxEditMode, accent: accent) { state.fxEditMode.toggle() }
+                }
             }
             .confirmationDialog("fx", isPresented: Binding(get: { state.fxSlotPicking != nil },
                                                           set: { if !$0 { state.fxSlotPicking = nil } })) {

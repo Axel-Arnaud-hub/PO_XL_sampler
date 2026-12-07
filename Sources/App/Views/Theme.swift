@@ -43,6 +43,14 @@ enum Accent: String, CaseIterable, Identifiable {
     }
 
     var color: Color { Color(uiColor: uiColor) }
+
+    /// Version sombre de l'accent, pour les visualiseurs (toujours sur fond noir).
+    var visTint: VisColor {
+        let c = uiColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return VisColor(Double(r) * 255, Double(g) * 255, Double(b) * 255)
+    }
 }
 
 /// Mode d'affichage, au choix dans Réglages.

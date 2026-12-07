@@ -32,6 +32,8 @@ final class VisHandsScene: VisScene {
         let role: Role, sw: Double, ph: Double
         var pose: String, prev: String
         var mix = 1.0, reach = 0.0, jolt = 0.0, tw = 0.0
+        // doigts étirés en formes absurdes : intensité, cible, durée restante, réglages tirés au hasard
+        var str = 0.0, strT = 0.0, strHold = 0.0, sf = 0.2, sp = 0.0, wig = 0.0, amp = 1.0
         init(x: Double, y: Double, angle: Double, scale: Double, mirror: Bool, depth: Double,
              role: Role, pose: String, sw: Double, ph: Double) {
             self.x = x; self.y = y; self.angle = angle; self.scale = scale; self.mirror = mirror
@@ -53,6 +55,7 @@ final class VisHandsScene: VisScene {
     private let hash: [Double]
     private var hands: [Hand] = []
     private let sprites: (w: Int, h: Int, wrist: Double, poses: [String: [UInt8]])?
+    private var knuckle: [String: Double] = [:]   // rang des jointures de chaque geste
     private var energy = 0.0, emax = 0.4, kicks = 0
     private var rng = VisRNG()
 
@@ -64,6 +67,16 @@ final class VisHandsScene: VisScene {
         var r = VisRNG(0xBADA55)
         hash = (0..<(gw * gh)).map { _ in r.next() }
         sprites = HandSprites.load()
+        if let S = sprites {
+            let wy = Double(S.h) * S.wrist
+            for (k, im) in S.poses {
+                var top = S.h
+                outer: for y in 0..<S.h {
+                    for x in 0..<S.w where im[y * S.w + x] != 0 { top = y; break outer }
+                }
+                knuckle[k] = wy - (wy - Double(top)) * 0.5
+            }
+        }
         let gwd = Double(gw), ghd = Double(gh)
         // de l'arrière vers l'avant ; scale = cellules par pixel de sprite
         hands = [
@@ -98,6 +111,20 @@ final class VisHandsScene: VisScene {
             default: break
             }
             if quiet && rng.next() < 0.004 { hd.setPose(["pinch", "clawpalm", "claw"].randomElement() ?? "pinch") }
+            // parfois, les doigts s'étirent en formes absurdes (plus souvent dans le drop), puis reviennent
+            if hd.strHold <= 0 && hd.strT == 0 && (F.hitSnare || F.hitKick) && rng.next() < (drop ? 0.12 : 0.05) {
+                hd.strT = 1
+                hd.strHold = 0.5 + rng.next() * 1.2
+                hd.sf = 0.12 + rng.next() * 0.35
+                hd.sp = rng.next() * 6.28
+                hd.wig = (rng.next() - 0.5) * 2
+                hd.amp = 1.2 + rng.next() * 1.8
+            }
+            if hd.strT > 0 {
+                hd.strHold -= dt
+                if hd.strHold <= 0 { hd.strT = 0 }
+            }
+            hd.str += (hd.strT * hd.amp - hd.str) * (1 - exp(-dt * (hd.strT > 0 ? 5 : 3)))
             hd.mix = min(1, hd.mix + dt * 9)
             hd.jolt *= exp(-dt * 7)
             hd.tw *= exp(-dt * 10)
@@ -117,7 +144,9 @@ final class VisHandsScene: VisScene {
             // le poignet du sprite est l'ancre ; la main monte avec reach
             let ax = hd.x + sa * hd.reach * SHd * sc, ay = hd.y - ca * hd.reach * SHd * sc
             let wx = Double(SW) / 2, wy = SHd * S.wrist
-            let Rr = SHd * sc * 1.6
+            let Rr = SHd * sc * (1.6 + hd.str * 0.9)
+            let K = knuckle[hd.pose] ?? SHd * 0.35
+            let str = hd.str, sf = hd.sf, sp = hd.sp, wig = hd.wig
             let x0 = max(0, Int(ax - Rr)), x1 = min(gw - 1, Int(ax + Rr)), y0 = max(0, Int(ay - Rr)), y1 = gh - 1
             if x0 > x1 || y0 > y1 { continue }
             let jit = hd.tw * 1.5
@@ -129,8 +158,17 @@ final class VisHandsScene: VisScene {
                     let hi = gy * gw + gx
                     let dx = Double(gx) - ax + (jit > 0.01 ? (hash[hi] - 0.5) * jit : 0)
                     let u = (dx * ca + dy * sa) / sc, v = (-dx * sa + dy * ca) / sc
-                    let sx = Int((wx + u * flip).rounded())
-                    var sy = Int((wy + v).rounded())
+                    var fx = wx + u * flip, fy = wy + v
+                    if str > 0.01 {
+                        let d = K - fy
+                        if d > 0 {  // au-dessus des jointures : chaque doigt s'allonge à sa façon et ondule
+                            let st = 1 + str * (0.55 + 0.45 * sin(fx * sf + sp))
+                            fy = K - d / st
+                            fx -= str * wig * 9 * sin(d * 0.045 + t * 3 + fx * 0.05) * (d / 60)
+                        }
+                    }
+                    let sx = Int(fx.rounded())
+                    var sy = Int(fy.rounded())
                     if sx < 0 || sx >= SW || sy < 0 { continue }
                     if sy >= SH { sy = SH - 1 }                                       // l'avant-bras continue jusqu'au bord
                     let val = hash[hi] < mix ? cur[sy * SW + sx] : old[sy * SW + sx]  // fondu de points entre deux gestes

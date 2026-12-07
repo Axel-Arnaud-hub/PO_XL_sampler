@@ -18,6 +18,8 @@ struct ContentView: View {
             Spacer(minLength: 0)
             if state.mode == .steps && state.rollView {
                 PianoRollView()
+            } else if state.mode == .fx && state.fxRollView {
+                FxRollView()
             } else {
                 PadGridContainer()
             }

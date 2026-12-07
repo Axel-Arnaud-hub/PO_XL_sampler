@@ -116,6 +116,7 @@ enum {
     SC_G_DELAY_FEEDBACK,    // 0..0.95
     SC_G_DELAY_TONE,        // 0..1
     SC_G_DELAY_PINGPONG,    // 0 ou 1
+    SC_G_CLIP_SOFT,         // clipper du master : 0 coupure franche .. 1 genou très doux
     SC_G_COUNT
 };
 
@@ -244,6 +245,9 @@ void sc_clear_fx_automation(SamplerCore *core, int pattern);
 int sc_get_active_fx(SamplerCore *core);  // effets qui agissent maintenant (tenus ou enregistrés), bit = SC_FX_*
 int sc_get_fx_automation(SamplerCore *core, int pattern, int step);
 void sc_set_fx_automation(SamplerCore *core, int pattern, int step, int mask);
+// Longueur de l'automation des effets (plus longue séquence du pattern) et pas d'automation en cours (-1 à l'arrêt).
+int sc_get_fx_len(SamplerCore *core, int pattern);
+int sc_get_fx_step(SamplerCore *core);
 void sc_set_fx(SamplerCore *core, int fx, int on);
 // Intensité d'un effet punch-in (0..1, position du doigt sur le pad tenu). Concerne filtre lp
 // (coupure), filtre hp (coupure), disto (drive), reverb (envoi) et bitcrush (bits + échantillonnage).
@@ -288,7 +292,15 @@ enum {
     SC_K_DRIVE,         // 0..1
     SC_K_TONE,          // 0..1 (1 = ouvert)
     SC_K_TAIL,          // grondement de la queue 0..1
-    SC_K_COUNT
+    SC_K_TAIL_TONE,     // 0..1 : la queue perd ses aigus après l'attaque (filtre qui se ferme)
+    SC_K_WAVE,          // forme d'onde du corps : 0 sinus, 0.5 triangle, 1 scie (zaag)
+    SC_K_ATTACK,        // couche d'attaque séparée (« tok » hardstyle) 0..1
+    SC_K_MID_FREQ,      // filtre résonant après la saturation, Hz 200..4000
+    SC_K_MID_GAIN,      // son gain, dB 0..18 (0 = coupé)
+    SC_K_BEAT_MS,       // durée d'un temps (courbe de volume), ms
+    SC_K_SHAPE0,        // courbe de volume sur un temps : SC_K_SHAPE_POINTS valeurs 0..1
+    SC_K_SHAPE_POINTS = 32,
+    SC_K_COUNT = SC_K_SHAPE0 + SC_K_SHAPE_POINTS
 };
 // Calcule un kick mono dans out. Renvoie le nombre de frames écrites.
 int sc_render_kick(const float *params, int count, double sampleRate, float *out, int maxFrames);
@@ -364,6 +376,10 @@ int sc_bounce_stem(SamplerCore *core, int pad, int pattern, int useChain, float 
 // Mix stéréo complet (pattern ou chaîne joué une fois depuis le début, mutes et solos comme à l'écoute,
 // fx enregistrés, master), suivi de la queue des reverb / delay (au plus tailFrames, coupée au silence).
 int sc_bounce_mix(SamplerCore *core, int pattern, int useChain, int tailFrames, float *outL, float *outR, int maxFrames);
+// Même rendu, avec des repères pour l'export vidéo, un par bloc de 256 échantillons : pas en cours
+// (-1 après la fin), fx actifs, compteurs de déclenchements (SC_VIS_NUM_HITS par bloc, cumulés).
+int sc_bounce_mix_timeline(SamplerCore *core, int pattern, int useChain, int tailFrames, float *outL, float *outR,
+                           int maxFrames, int *steps, unsigned int *fx, unsigned int *hits, int maxBlocks);
 
 // --- Analyse (thread UI) --------------------------------------------------
 // Détecte les attaques d'un signal mono. Écrit les positions (en frames)

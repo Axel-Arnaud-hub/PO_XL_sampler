@@ -11,10 +11,17 @@ enum VisKind: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     func make(w: Int, h: Int, core: OpaquePointer) -> VisScene {
+        make(w: w, h: h) {
+            MascotInput(step: Int(sc_get_step(core)), playing: sc_is_playing(core) != 0, fx: Int(sc_get_active_fx(core)))
+        }
+    }
+
+    /// `mascot` : d'où la mascotte lit le pas, la lecture et les fx (utilisé seulement par .mascot).
+    func make(w: Int, h: Int, mascot: @escaping () -> MascotInput) -> VisScene {
         switch self {
         case .face: return VisFaceScanScene(w: w, h: h)
         case .hands: return VisHandsScene(w: w, h: h)
-        case .mascot: return VisMascotScene(w: w, h: h, core: core)
+        case .mascot: return VisMascotScene(w: w, h: h, input: mascot)
         case .giant: return VisGiantScene(w: w, h: h)
         case .sun: return VisSunScene(w: w, h: h)
         case .ghost: return VisGhostScene(w: w, h: h)

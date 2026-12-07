@@ -49,11 +49,27 @@ final class VisAnalyzer {
     deinit { vDSP_destroy_fftsetup(setup) }
 
     func listen(core: OpaquePointer, t: Double, dt: Double) -> VisFrame {
+        input.withUnsafeMutableBufferPointer { _ = sc_read_vis_audio(core, $0.baseAddress, Int32(n)) }
+        var now = [UInt32](repeating: 0, count: 5)
+        now.withUnsafeMutableBufferPointer { sc_get_vis_hits(core, $0.baseAddress) }
+        return analyze(t: t, dt: dt, now: now)
+    }
+
+    /// Hors temps réel (export vidéo) : `mono` = tout le morceau, `end` = position de l'image,
+    /// `now` = compteurs de déclenchements à cet instant.
+    func listen(mono: UnsafeBufferPointer<Float>, end: Int, now: [UInt32], t: Double, dt: Double) -> VisFrame {
+        for i in 0..<n {
+            let j = end - n + i
+            input[i] = j >= 0 && j < mono.count ? mono[j] : 0
+        }
+        return analyze(t: t, dt: dt, now: now)
+    }
+
+    private func analyze(t: Double, dt: Double, now: [UInt32]) -> VisFrame {
         var F = VisFrame()
         F.t = t
         F.dt = dt
         // 1. derniers échantillons du master -> spectre (|X| / N, comme getFloatFrequencyData)
-        input.withUnsafeMutableBufferPointer { _ = sc_read_vis_audio(core, $0.baseAddress, Int32(n)) }
         for i in 0..<n { input[i] *= window[i] }
         real.withUnsafeMutableBufferPointer { rp in
             imag.withUnsafeMutableBufferPointer { ip in
@@ -79,9 +95,7 @@ final class VisAnalyzer {
         F.hitHat = onset(2, flux(6000, 16000), t, 0.06)
 
         // 3. déclenchements de pads venus du moteur (kick, snare, hat)
-        var now = [UInt32](repeating: 0, count: 5)
-        now.withUnsafeMutableBufferPointer { sc_get_vis_hits(core, $0.baseAddress) }
-        if hitsReady {
+        if hitsReady && now.count >= 3 {
             if now[0] != hits[0] { F.hitKick = true; last[0] = t }
             if now[1] != hits[1] { F.hitSnare = true; last[1] = t }
             if now[2] != hits[2] { F.hitHat = true; last[2] = t }

@@ -47,14 +47,37 @@ extern "C" int sc_render_kick(const float *p, int count, double sampleRate, floa
     const double drive = std::clamp<double>(param(p, count, SC_K_DRIVE, 0.3), 0, 1);
     const double tone = std::clamp<double>(param(p, count, SC_K_TONE, 0.8), 0, 1);
     const double tail = std::clamp<double>(param(p, count, SC_K_TAIL, 0), 0, 1);
+    const double tailTone = std::clamp<double>(param(p, count, SC_K_TAIL_TONE, 0), 0, 1);
+    const double wave = std::clamp<double>(param(p, count, SC_K_WAVE, 0), 0, 1);
+    const double attack = std::clamp<double>(param(p, count, SC_K_ATTACK, 0), 0, 1);
+    const double midFreq = std::clamp<double>(param(p, count, SC_K_MID_FREQ, 1000), 200, 4000);
+    const double midGain = std::clamp<double>(param(p, count, SC_K_MID_GAIN, 0), 0, 18);
+    const double beat = std::clamp<double>(param(p, count, SC_K_BEAT_MS, 500), 100, 2000) * 0.001;
+    double shape[SC_K_SHAPE_POINTS];
+    bool flat = true;
+    for (int i = 0; i < SC_K_SHAPE_POINTS; ++i) {
+        shape[i] = std::clamp<double>(param(p, count, SC_K_SHAPE0 + i, 1), 0, 1);
+        if (shape[i] < 0.999) flat = false;
+    }
 
     const double osr = sampleRate * kOver;
     const int frames = std::min(maxFrames, static_cast<int>((length + 0.01) * sampleRate));
     const int n = frames * kOver;
     std::vector<double> x(n + 256, 0.0);
 
-    double phase = 0;
+    double phase = 0, aPhase = 0;
     uint32_t seed = 0x2545F491u;
+    // filtre résonant (cloche) après la saturation : le « chant » des kicks hardstyle
+    double mb0 = 1, mb1 = 0, mb2 = 0, ma1 = 0, ma2 = 0, mx1 = 0, mx2 = 0, my1 = 0, my2 = 0;
+    if (midGain > 0.01) {
+        const double A = std::pow(10.0, midGain / 40.0), w0 = 2 * kPi * midFreq / osr, q = 2.5;
+        const double alpha = std::sin(w0) / (2 * q), a0 = 1 + alpha / A;
+        mb0 = (1 + alpha * A) / a0;
+        mb1 = -2 * std::cos(w0) / a0;
+        mb2 = (1 - alpha * A) / a0;
+        ma1 = -2 * std::cos(w0) / a0;
+        ma2 = (1 - alpha / A) / a0;
+    }
     double clickLp = 0;
     const double g = std::pow(10.0, drive * 36.0 / 20.0);
     for (int i = 0; i < n; ++i) {
@@ -62,7 +85,18 @@ extern "C" int sc_render_kick(const float *p, int count, double sampleRate, floa
         // hauteur : départ "punch" demi-tons au-dessus, chute exponentielle vers la note
         const double f = tune * std::pow(2.0, punch / 12.0 * std::exp(-t / pitchDecay));
         phase += 2 * kPi * f / osr;
+        if (phase > 2 * kPi) phase -= 2 * kPi;
+        // forme d'onde : sinus -> triangle -> scie (scie corrigée par polyBLEP)
         double body = std::sin(phase);
+        if (wave > 0.001) {
+            const double u = phase / (2 * kPi);  // 0..1
+            const double tri = u < 0.25 ? 4 * u : (u < 0.75 ? 2 - 4 * u : 4 * u - 4);
+            double saw = 2 * std::fmod(u + 0.5, 1.0) - 1;  // même phase que le sinus au passage par 0
+            const double dt = f / osr, v = std::fmod(u + 0.5, 1.0);
+            if (v < dt) { const double z = v / dt; saw -= z + z - z * z - 1; }
+            else if (v > 1 - dt) { const double z = (v - 1) / dt; saw -= z * z + z + z + 1; }
+            body = wave < 0.5 ? body + (tri - body) * (wave * 2) : tri + (saw - tri) * (wave * 2 - 1);
+        }
         // queue : un peu de deuxième harmonique pour le grondement hardcore
         body += tail * 0.35 * std::sin(2 * phase + 0.5) * std::min(1.0, t / 0.03);
 
@@ -81,7 +115,15 @@ extern "C" int sc_render_kick(const float *p, int count, double sampleRate, floa
         clickLp += 0.35 * (noise - clickLp);
         const double clk = click * (noise - clickLp) * std::exp(-t / 0.0025) * 1.2;
 
-        double s = body * env + clk;
+        // couche d'attaque : un « tok » aigu et court qui plonge, très saturé (hardstyle)
+        double atk = 0;
+        if (attack > 0.001 && t < 0.06) {
+            const double af = 160.0 * std::pow(2.0, 5.0 * std::exp(-t / 0.004));
+            aPhase += 2 * kPi * af / osr;
+            atk = attack * std::tanh(3.0 * std::sin(aPhase)) * std::exp(-t / 0.011) * std::min(1.0, t / 0.0003);
+        }
+
+        double s = body * env + clk + atk;
 
         // saturation (pas d'aliasing : on est à 4x)
         switch (driveType) {
@@ -94,18 +136,43 @@ extern "C" int sc_render_kick(const float *p, int count, double sampleRate, floa
             }
             default: break;
         }
+        if (midGain > 0.01) {  // cloche résonante, puis une saturation douce pour la faire chanter
+            const double y = mb0 * s + mb1 * mx1 + mb2 * mx2 - ma1 * my1 - ma2 * my2;
+            mx2 = mx1; mx1 = s; my2 = my1; my1 = y;
+            s = std::tanh(y * 1.2) / std::tanh(1.2);
+        }
         x[i] = s;
     }
 
-    // tonalité : passe-bas 2 pôles après la saturation
-    if (tone < 0.999) {
-        const double fc = 300.0 * std::pow(70.0, tone);  // 300 Hz .. 21 kHz
-        const double a = 1.0 - std::exp(-2 * kPi * fc / osr);
+    // tonalité : passe-bas 2 pôles après la saturation ; avec « tail tone », il se ferme
+    // après l'attaque (le clic reste brillant, la queue devient sourde)
+    if (tone < 0.999 || tailTone > 0.001) {
+        const double fc0 = 300.0 * std::pow(70.0, tone);  // 300 Hz .. 21 kHz
+        const double fcTail = std::pow(fc0, 1 - tailTone) * std::pow(160.0, tailTone);
+        const double T = std::max(0.02, pitchDecay * 1.5);
         double z1 = 0, z2 = 0;
         for (int i = 0; i < n; ++i) {
+            const double u = std::min(1.0, (i / osr) / T);
+            const double fc = std::min(osr * 0.45, fc0 * std::pow(fcTail / fc0, u));
+            const double a = 1.0 - std::exp(-2 * kPi * fc / osr);
             z1 += a * (x[i] - z1);
             z2 += a * (z1 - z2);
             x[i] = z2;
+        }
+    }
+
+    // courbe de volume dessinée sur un temps (au-delà : dernière valeur)
+    if (!flat) {
+        double g = shape[0];
+        for (int i = 0; i < n; ++i) {
+            const double pos = (i / osr) / beat * SC_K_SHAPE_POINTS;
+            if (pos >= SC_K_SHAPE_POINTS - 1) g = shape[SC_K_SHAPE_POINTS - 1];
+            else {
+                const int k = static_cast<int>(pos);
+                const double target = shape[k] + (shape[k + 1] - shape[k]) * (pos - k);
+                g += (target - g) * 0.02;  // lissage léger : pas de clic aux cassures de la courbe
+            }
+            x[i] *= g;
         }
     }
 

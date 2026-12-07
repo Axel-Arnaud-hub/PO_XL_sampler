@@ -103,6 +103,17 @@ max). Tape un nom, puis choisis le format :
   débit égal.
 Puis choisis le dossier où l'enregistrer.
 
+## Exporter une vidéo
+
+Réglages > Export > « Video · pattern N » ou « Video · chain » : le même mix
+(queue de reverb coupée à 4 s), avec un visualiseur dessiné dessus, en .mp4
+vertical 1080 × 1920, 30 images/s (H.264 + AAC 256 kb/s), prêt pour un story
+ou un réel. Tape un nom, puis touche le visualiseur voulu (face, hands, mascot,
+giant, sun, ghost). Il réagit exactement comme en direct : déclenchements des
+pads, fx enregistrés, pas et tempo pour la mascotte, couleur d'accent du thème.
+Le rendu prend du temps (le pourcentage s'affiche) : garde l'appli ouverte.
+Puis choisis le dossier où l'enregistrer.
+
 ## Stems pour FL Studio
 
 Réglages > Export > « Stems · pattern N » (le pattern affiché) ou « Stems ·
@@ -132,11 +143,23 @@ glisse-les tous dans la playlist au même endroit, au tempo indiqué.
 
 Dans **éditer**, sur un pad vide : « créer un synthé de kick » (ou « → synthé
 kick » sur un pad qui contient un sample). L'écran du synthé montre la forme
-d'onde (touche-la pour écouter) et six presets : init (sinus simple avec chute
+d'onde (touche-la pour écouter) et neuf presets : init (sinus simple avec chute
 de hauteur, sans clic ni saturation), bouncy, hardbounce, hard techno, hardcore,
-gabber. Tous sont accordés sur C2 (65,41 Hz), comme le synthé de basse. Réglages : accord (avec la note), punch et vitesse de
+gabber, hardstyle, zaag et double. Tous sont accordés sur C2 (65,41 Hz), comme le synthé de basse. Réglages : accord (avec la note), punch et vitesse de
 la chute de hauteur, longueur, courbe (bouncy ou tenu), grondement de la
 queue, click, saturation (douce, dure, gabber), drive et tonalité.
+
+- **tail tone** : la queue perd ses aigus après l'attaque (un filtre se ferme
+  pendant la chute de hauteur) ; le clic reste brillant.
+- **wave** : forme d'onde du corps, du sinus au triangle puis à la scie (zaag).
+- **attack** : couche d'attaque séparée, un « tok » aigu et court très saturé,
+  l'attaque caractéristique du hardstyle.
+- **mid / mid gain** : filtre résonant après la saturation, puis une saturation
+  douce : c'est ce qui fait « chanter » la queue des kicks hardstyle.
+- **volume** : courbe de volume dessinée au doigt sur un temps (repères à chaque
+  pas). Plate par défaut. « double » : à fond à l'attaque, creux jusqu'au 2e pas,
+  puis un deuxième coup (kick rebondissant). Elle suit le tempo du projet : le
+  kick est recalculé quand le tempo change.
 
 Le kick est calculé à 4x la fréquence puis filtré, donc sans aliasing même en
 gabber. Il passe ensuite par les effets du pad (sidechain, delay...) comme un
@@ -221,7 +244,11 @@ Les réglages (volume, pan, filtre, hauteur, vitesse du stretch) s'appliquent to
 
 Dans l'éditeur du pad (onglet « son »), la ligne « voix » choisit combien de
 fois le son peut se superposer : mono (chaque coup coupe le précédent, comme sur
-le PO-33), 2, 4 ou 8 voix. Au-delà, la voix la plus ancienne s'efface en 3 ms.
+le PO-33), 2, 4 ou 8 voix. Au-delà, la voix la plus ancienne s'efface en 2 ms.
+Pour un pad mono joué par le séquenceur, le son précédent descend à 0 dans les
+4 ms qui précèdent le coup suivant : la fin d'un kick long ne se mélange jamais
+à l'attaque du suivant (pas de problème de phase), même avec le swing ou le
+nudge. Au doigt, le coup ne peut pas être anticipé : coupure en 2 ms.
 Un pad polyphonique affiche une rangée de points en haut (modes sons et mix) :
 un point par voix possible, allumé quand la voix sonne. Pratique pour jouer des
 accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
@@ -266,6 +293,8 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
     tirés de vraies photos). Kick = la grande main change de geste, clap = les mains
     des côtés font un signe (cornes, pistolet, index), hats = les doigts tremblent,
     basse = les bras montent, drop = mains tendues vers le haut, grandes ouvertes.
+    De temps en temps (plus souvent dans le drop), les doigts d'une main s'étirent
+    et ondulent en formes absurdes, puis reviennent.
   - **mascot** : la mascotte au centre en gros points, avec ses pas habituels
     (tempo, hakken, sommeil, réactions aux fx), entourée de glitchs en pointillé.
     Kick = blocs de mémoire corrompus et une ligne du corps qui se décale, clap =
@@ -290,6 +319,13 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
 Tempo au dixième, swing, **transposition de tout le projet** (de −12 à +12
 demi-tons), gamme du mode jouer, couleur d'accent, vélocité selon la position
 du doigt, réglages du sampling.
+
+**Clipper** : le master passe par un clipper suréchantillonné ×4 (avec
+anti-repliement), plafond −1 dBFS. Il rabote les crêtes sans pomper (l'ancien
+limiteur baissait puis remontait le volume, d'où le rendu « aspiré »).
+« Knee » règle la dureté : hard = coupure franche, plus haut = genou de plus en
+plus doux (la saturation commence jusqu'à 6 dB sous le plafond). Réglage
+enregistré dans le projet.
 
 ## Arpégiateur (mode jouer)
 
@@ -336,6 +372,14 @@ puis touche une case et choisis l'effet (« · » = déjà sur la grille, « emp
 vide la case). Re-touche « edit » pour jouer. La grille est gardée avec le
 projet ; les effets déjà enregistrés sur les pas restent, même s'ils ne sont
 plus sur la grille.
+**Roll fx** : bouton « roll » dans la barre fx. Un rang par effet de la grille
+du projet, 16 pas par page (◀ ▶ pour les pages suivantes), sur toute la
+longueur de l'automation (la plus longue séquence du pattern). Touche une case
+pour poser ou enlever l'effet sur ce pas ; glisse sur le rang pour en poser (ou
+en effacer) plusieurs d'un coup. Un effet posé ici joue à son intensité par
+défaut ; les intensités enregistrées au doigt restent. Re-touche « roll » pour
+revenir aux pads.
+
 Sur l'accueil, « fx grid » règle la grille de départ de tous les **nouveaux**
 projets (« reset » = grille d'origine). Les projets existants gardent la leur.
 
@@ -461,9 +505,7 @@ changement de sortie (casque, Bluetooth) ou une réinitialisation du système.
 
 ## Pas encore dans cette version
 
-Probabilité et micro-timing, mode chanson
-éditable, export WAV et stems pour FL Studio,
-interpolation sinc (la lecture utilise pour l'instant une interpolation de
+Probabilité et micro-timing, interpolation sinc (la lecture utilise pour l'instant une interpolation de
 Hermite à 4 points), mètre LUFS.
 
 ## Chaîne (onglet pat)

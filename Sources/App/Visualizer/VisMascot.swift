@@ -6,6 +6,13 @@ import Foundation
 /// dumps hexa) qui éclatent et une ligne du corps qui se décale ; clap = bandes de l'écran arrachées
 /// et recopiées de côté ; hats = pixels morts ; basse = coulures sous ses pieds ; drop = clones
 /// corrompus et fenêtres « ERR » à barre de chargement qui ne finit jamais.
+/// Ce que la mascotte lit du séquenceur à chaque image (en direct : le moteur ; en export : les repères).
+struct MascotInput {
+    var step = -1
+    var playing = false
+    var fx = 0
+}
+
 final class VisMascotScene: VisScene {
     private struct Block { var x, y: Int; var w, h: Int; var life: Double; var kind: Int; var seed: Double }
     private struct Tear { var y, h, dx: Int; var life: Double }
@@ -25,7 +32,7 @@ final class VisMascotScene: VisScene {
     private static let hex: [Character] = Array("0123456789ABCDEF")
 
     var tempo: Double = 120
-    private let core: OpaquePointer
+    private let input: () -> MascotInput
     private let engine = DancerEngine()
     private let cols = DancerEngine.cols, rows = DancerEngine.rows
     private var grid: [UInt8]
@@ -42,8 +49,8 @@ final class VisMascotScene: VisScene {
     private var rowTear: RowTear?
     private var energy = 0.0, emax = 0.4, shake = 0.0
 
-    init(w: Int, h: Int, core: OpaquePointer) {
-        self.core = core
+    init(w: Int, h: Int, input: @escaping () -> MascotInput) {
+        self.input = input
         cell = 6 * Double(w) / 780
         gw = Int((Double(w) / cell).rounded(.up))
         gh = Int((Double(h) / cell).rounded(.up))
@@ -93,11 +100,11 @@ final class VisMascotScene: VisScene {
         let drop = ratio > 0.82 && energy > 0.08
 
         // la mascotte avance à 12 images/s, comme dans la barre du haut
-        let now = Date()
+        let now = Date(timeIntervalSinceReferenceDate: 1_000_000 + t)   // horloge de l'image (export : temps du morceau)
         if t - lastFrame >= 1.0 / 12 || lastFrame < 0 {
             lastFrame = t
-            grid = engine.frame(at: now, step: Int(sc_get_step(core)), tempo: tempo,
-                                playing: sc_is_playing(core) != 0, fx: Int(sc_get_active_fx(core)))
+            let inp = input()
+            grid = engine.frame(at: now, step: inp.step, tempo: tempo, playing: inp.playing, fx: inp.fx)
             history.append(grid)
             if history.count > 8 { history.removeFirst() }
         }

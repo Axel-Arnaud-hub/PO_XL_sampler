@@ -78,12 +78,7 @@ struct VisualizerView: View {
     }
 
     /// Couleur d'accent du thème (version sombre : le visualiseur est toujours sur fond noir).
-    private var tint: VisColor {
-        let c = state.accent.uiColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return VisColor(Double(r) * 255, Double(g) * 255, Double(b) * 255)
-    }
+    private var tint: VisColor { state.accent.visTint }
 }
 
 /// Pont SwiftUI -> vue UIKit qui dessine à chaque rafraîchissement d'écran.

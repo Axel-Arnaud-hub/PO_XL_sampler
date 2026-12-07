@@ -180,6 +180,120 @@ struct Reverb {
 
 // Limiteur à anticipation (lookahead) : la crête est vue avant d'arriver,
 // le gain descend progressivement, pas d'écrêtage audible.
+// Clipper du master, suréchantillonné ×4 (façon KHS Clipper) : les crêtes au-dessus du plafond
+// sont rabotées instantanément, sans compression ni pompage. Dureté 0 = coupure franche,
+// 1 = genou très doux (saturation qui commence ~6 dB sous le plafond). Le suréchantillonnage
+// (filtres FIR de 256 points) et l'antidérivée (ADAA) évite le repliement des harmoniques créées par la coupure.
+struct Clipper {
+    static constexpr int kOver = 4, kTaps = 256, kPhaseTaps = kTaps / kOver;
+    float ceiling = 0.89f;  // -1 dBFS : le filtrage de retour à 48 kHz peut dépasser un peu (Gibbs)
+    float soft = 0.3f;
+    float h[kTaps]{};
+    float hph[kOver][kPhaseTaps]{};   // coefficients rangés par phase (lecture contiguë)
+    float up[2][kPhaseTaps * 2]{};    // historique (doublé pour une lecture contiguë)
+    float down[2][kTaps * 2]{};
+
+    void init() {
+        const double fc = 0.5 / kOver * 0.86;  // ~20,6 kHz à 48 kHz
+        double sum = 0;
+        double tmp[kTaps];
+        for (int i = 0; i < kTaps; ++i) {
+            const double m = i - (kTaps - 1) / 2.0;
+            const double sinc = m == 0 ? 2 * fc : std::sin(2 * 3.14159265358979 * fc * m) / (3.14159265358979 * m);
+            const double w = 0.42 - 0.5 * std::cos(2 * 3.14159265358979 * i / (kTaps - 1)) +
+                             0.08 * std::cos(4 * 3.14159265358979 * i / (kTaps - 1));
+            tmp[i] = sinc * w;
+            sum += tmp[i];
+        }
+        for (int i = 0; i < kTaps; ++i) h[i] = static_cast<float>(tmp[i] / sum);
+        for (int ph = 0; ph < kOver; ++ph)
+            for (int j = 0; j < kPhaseTaps; ++j) hph[ph][j] = h[ph + kOver * j];
+        for (auto &c : up) std::fill(std::begin(c), std::end(c), 0.0f);
+        for (auto &c : down) std::fill(std::begin(c), std::end(c), 0.0f);
+        upPos[0] = upPos[1] = dPos[0] = dPos[1] = 0;
+        prevX[0] = prevX[1] = prevF[0] = prevF[1] = 0;
+    }
+
+    float prevX[2]{0, 0}, prevF[2]{0, 0};
+
+    static inline double logCosh(double z) {
+        const double az = std::fabs(z);
+        return az + std::log1p(std::exp(-2 * az)) - 0.6931471805599453;
+    }
+    /// Primitive de shape() (anti-repliement par antidérivée, 1er ordre, dans le domaine ×4).
+    inline double antider(double x) const {
+        const double a = ceiling * (1.0 - 0.5 * soft), ax = std::fabs(x);
+        if (ax <= a) return 0.5 * x * x;
+        const double room = ceiling - a;
+        double f = 0.5 * a * a + a * (ax - a);
+        if (room > 1e-6) f += room * room * logCosh((ax - a) / room);
+        return f;
+    }
+    inline float shapeAA(int ch, float x) {
+        const double F = antider(x);
+        const double dx = static_cast<double>(x) - prevX[ch];
+        const float y = std::fabs(dx) > 1e-5 ? static_cast<float>((F - prevF[ch]) / dx) : shape(0.5f * (x + prevX[ch]));
+        prevX[ch] = x;
+        prevF[ch] = static_cast<float>(F);
+        return y;
+    }
+
+    inline float shape(float x) const {
+        const float a = ceiling * (1.0f - 0.5f * soft);  // début du genou
+        const float ax = std::fabs(x);
+        if (ax <= a) return x;
+        const float room = ceiling - a;
+        const float y = room > 1e-6f ? a + room * std::tanh((ax - a) / room) : ceiling;
+        return x < 0 ? -y : y;
+    }
+
+    int upPos[2]{0, 0}, dPos[2]{0, 0};
+
+    inline float processChannel(int ch, float x) {
+        // historique de l'entrée, du plus récent au plus ancien (lecture contiguë)
+        int &u = upPos[ch];
+        u = (u + kPhaseTaps - 1) % kPhaseTaps;
+        float *hu = up[ch];
+        hu[u] = hu[u + kPhaseTaps] = x;
+        int &d = dPos[ch];
+        float *hd = down[ch];
+        for (int ph = 0; ph < kOver; ++ph) {
+            // échantillon suréchantillonné de phase ph (interpolation polyphase)
+            const float *hp = hph[ph];
+            const float *xu = hu + u;
+            float a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+            for (int j = 0; j < kPhaseTaps; j += 4) {  // 4 sommes indépendantes : se vectorise
+                a0 += hp[j] * xu[j];
+                a1 += hp[j + 1] * xu[j + 1];
+                a2 += hp[j + 2] * xu[j + 2];
+                a3 += hp[j + 3] * xu[j + 3];
+            }
+            const float acc = (a0 + a1) + (a2 + a3);
+            d = (d + kTaps - 1) % kTaps;
+            hd[d] = hd[d + kTaps] = shapeAA(ch, acc * kOver);
+        }
+        // décimation : un seul échantillon calculé sur quatre
+        const float *xd = hd + d;
+        float b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+        for (int k = 0; k < kTaps; k += 8) {
+            b0 += h[k] * xd[k];
+            b1 += h[k + 1] * xd[k + 1];
+            b2 += h[k + 2] * xd[k + 2];
+            b3 += h[k + 3] * xd[k + 3];
+            b4 += h[k + 4] * xd[k + 4];
+            b5 += h[k + 5] * xd[k + 5];
+            b6 += h[k + 6] * xd[k + 6];
+            b7 += h[k + 7] * xd[k + 7];
+        }
+        return ((b0 + b1) + (b2 + b3)) + ((b4 + b5) + (b6 + b7));
+    }
+
+    inline void process(float &l, float &r) {
+        l = clampf(processChannel(0, l), -0.99f, 0.99f);  // sécurité, rarement atteinte
+        r = clampf(processChannel(1, r), -0.99f, 0.99f);
+    }
+};
+
 struct Limiter {
     static constexpr int kMax = 512;
     float ceiling = 0.97f;  // environ -0,3 dBFS

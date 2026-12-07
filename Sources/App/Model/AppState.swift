@@ -432,6 +432,7 @@ final class AppState: ObservableObject {
         let values: [(GlobalParam, Float)] = [
             (.reverbDecay, p.reverbDecay), (.reverbDamp, p.reverbDamp), (.delaySteps, p.delaySteps),
             (.delayFeedback, p.delayFeedback), (.delayTone, p.delayTone), (.delayPingPong, p.delayPingPong ? 1 : 0),
+            (.clipSoft, p.clipSoft),
         ]
         for (param, value) in values { sc_set_global(core, param.rawValue, value) }
         markDirty()
@@ -729,6 +730,7 @@ final class AppState: ObservableObject {
         project.tempo = min(300, max(40, (bpm * 10).rounded() / 10))
         sc_set_tempo(core, project.tempo)
         markDirty()
+        scheduleKickTempoRender()
     }
 
     func setSwing(_ swing: Float) {
@@ -895,6 +897,9 @@ final class AppState: ObservableObject {
     struct RollNote: Equatable { var key: Int; var len: Int }  // key : demi-tons (mélodique) ou chop ; len 0 = libre
 
     @Published var rollView = false        // onglet steps : grille ou piano roll
+    @Published var fxRollView = false      // onglet fx : pads ou roll (un rang par fx)
+    @Published var fxRollPage = 0          // page de 16 pas du roll fx
+    @Published var fxVersion = 0           // automation des fx modifiée depuis l'interface
     @Published var rollScaleOnly = false   // roll : notes de la gamme seulement
     @Published var rollTops: [Int: Int] = [:]  // ligne du haut du roll, par pad
     static let rollMaxNotes = 4
@@ -1012,6 +1017,36 @@ final class AppState: ObservableObject {
             let top = rollTops[pad] ?? (project.scaleRoot + 15)
             rollTops[pad] = max(-33, min(48, top + (up ? 6 : -6)))
         }
+    }
+
+    // MARK: - Roll fx
+
+    /// Longueur de l'automation des fx du pattern affiché (plus longue séquence du pattern).
+    var fxLength: Int { Int(sc_get_fx_len(core, Int32(pattern))) }
+
+    /// Fx du roll : ceux de la grille fx du projet, dans l'ordre, sans doublon.
+    var fxRollRows: [Int] {
+        var out: [Int] = []
+        for fx in project.fxSlots where fx >= 0 && fx < fxCount && !out.contains(fx) { out.append(fx) }
+        return out
+    }
+
+    func fxMask(step: Int) -> Int { Int(sc_get_fx_automation(core, Int32(pattern), Int32(step))) }
+
+    func setFxCell(step: Int, fx: Int, on: Bool) {
+        guard step >= 0 && step < fxLength && fx >= 0 && fx < fxCount else { return }
+        let mask = fxMask(step: step)
+        let next = on ? mask | (1 << fx) : mask & ~(1 << fx)
+        guard next != mask else { return }
+        sc_set_fx_automation(core, Int32(pattern), Int32(step), Int32(next))
+        if on { sc_set_fx_auto_amount(core, Int32(pattern), Int32(step), Int32(fx), -1) }  // intensité par défaut
+        fxVersion &+= 1
+        markDirty()
+    }
+
+    func fxRollScroll(forward: Bool) {
+        let pages = max(1, (fxLength + 15) / 16)
+        fxRollPage = max(0, min(pages - 1, fxRollPage + (forward ? 1 : -1)))
     }
 
     func toggleStep(_ step: Int) {
@@ -1537,7 +1572,7 @@ final class AppState: ObservableObject {
         guard let file = project.pads[pad].sampleFile else { return nil }
         let data: AudioData
         if let kick = project.pads[pad].kick {
-            data = kick.render(sampleRate: audio.sampleRate)
+            data = kick.render(sampleRate: audio.sampleRate, tempo: project.tempo)
         } else {
             guard let d = try? SampleIO.load(url: samplesDir.appendingPathComponent(file), targetRate: audio.sampleRate) else {
                 Log.write("Export impossible : \(file) illisible")
@@ -1603,6 +1638,65 @@ final class AppState: ObservableObject {
                 self?.exporting = false
                 if urls.isEmpty { self?.message = "export failed" }
                 done(urls)
+            }
+        }
+    }
+
+    @Published var videoProgress: Double? = nil   // export vidéo en cours (0..1)
+
+    /// Export vidéo : mix rendu hors temps réel (pattern ou chaîne) + un visualiseur dessiné sur ce son, en .mp4.
+    func exportVideo(chain: Bool, kind: VisKind, name: String, done: @escaping (URL?) -> Void) {
+        let core = self.core
+        let sr = audio.sampleRate
+        let pat = Int32(pattern)
+        let useChain: Int32 = chain && project.chainOn && !project.chain.isEmpty ? 1 : 0
+        let base = Self.fileSafe(name, fallback: "video") + " \(Int(project.tempo.rounded()))bpm"
+        let tempo = project.tempo
+        let tint = accent.visTint
+        exporting = true
+        videoProgress = 0
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let tail = Int(sr * 4)
+            let frames = Int(sc_stem_frames(core, pat, useChain)) + tail
+            var result: URL?
+            if frames > tail {
+                var l = [Float](repeating: 0, count: frames)
+                var r = [Float](repeating: 0, count: frames)
+                let blocks = frames / VisVideoExporter.block + 1
+                var steps = [Int32](repeating: -1, count: blocks)
+                var fx = [UInt32](repeating: 0, count: blocks)
+                var hits = [UInt32](repeating: 0, count: blocks * 5)
+                let n = Int(sc_bounce_mix_timeline(core, pat, useChain, Int32(tail), &l, &r, Int32(frames),
+                                                   &steps, &fx, &hits, Int32(blocks)))
+                if n > 0 {
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Video", isDirectory: true)
+                    try? FileManager.default.removeItem(at: dir)
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let audioURL = dir.appendingPathComponent("audio.m4a")
+                    let url = dir.appendingPathComponent(base + " \(kind.rawValue).mp4")
+                    let L = Array(l.prefix(n)), R = Array(r.prefix(n))
+                    l = []; r = []
+                    do {
+                        try SampleIO.writeM4a(AudioData(left: L, right: R, sampleRate: sr), to: audioURL)
+                        let nb = min(blocks, n / VisVideoExporter.block + 1)
+                        let tl = VisVideoExporter.Timeline(steps: Array(steps.prefix(nb)), fx: Array(fx.prefix(nb)),
+                                                           hits: Array(hits.prefix(nb * 5)))
+                        try VisVideoExporter.export(kind: kind, left: L, right: R, sampleRate: sr, timeline: tl,
+                                                    tempo: tempo, tint: tint, audioURL: audioURL, to: url) { p in
+                            DispatchQueue.main.async { self?.videoProgress = p }
+                        }
+                        try? FileManager.default.removeItem(at: audioURL)
+                        result = url
+                    } catch {
+                        Log.write("Vidéo impossible : \(error.localizedDescription)")
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self?.exporting = false
+                self?.videoProgress = nil
+                if result == nil { self?.message = "export failed" }
+                done(result)
             }
         }
     }
@@ -1689,9 +1783,25 @@ final class AppState: ObservableObject {
         if audition { preview(pad) }
     }
 
+    private var kickTempoWork: DispatchWorkItem?
+
+    /// Les kicks à courbe de volume sont calés sur un temps : recalculés quand le tempo change
+    /// (une fois le réglage du tempo terminé).
+    private func scheduleKickTempoRender() {
+        kickTempoWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            for pad in 0..<Layout.pads {
+                if let k = self.project.pads[pad].kick, !k.shapeIsFlat { self.renderKick(pad: pad) }
+            }
+        }
+        kickTempoWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
     private func renderKick(pad: Int) {
         guard let kick = project.pads[pad].kick, let key = project.pads[pad].sampleFile else { return }
-        loadIntoEngine(file: key, data: kick.render(sampleRate: audio.sampleRate))
+        loadIntoEngine(file: key, data: kick.render(sampleRate: audio.sampleRate, tempo: project.tempo))
         apply(pad)
     }
 
@@ -1963,7 +2073,7 @@ final class AppState: ObservableObject {
         }
         for pad in 0..<Layout.pads {
             if let kick = project.pads[pad].kick, let key = project.pads[pad].sampleFile {
-                loadIntoEngine(file: key, data: kick.render(sampleRate: audio.sampleRate))
+                loadIntoEngine(file: key, data: kick.render(sampleRate: audio.sampleRate, tempo: project.tempo))
             } else if let file = project.pads[pad].sampleFile {
                 ensureLoaded(file)
             }

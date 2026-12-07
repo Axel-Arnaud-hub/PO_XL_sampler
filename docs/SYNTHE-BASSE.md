@@ -25,7 +25,7 @@
 | **enveloppe inversée** | le son monte puis coupe net | reverse bass, à placer juste avant le kick |
 | **longueur / courbe** | durée de la note, tenue ou sèche | notes courtes = bounce, longues = reese |
 | **drive** | saturation | 70-90 % pour hard techno et B3K |
-| **niveau** | volume du synthé | la limite globale reste gérée par le limiteur |
+| **niveau** | volume du synthé | la limite globale reste gérée par le clipper du master |
 
 Les effets du pad (onglet **effets**) s'appliquent aussi : un sidechain sur les noires
 fait respirer la basse avec le kick.

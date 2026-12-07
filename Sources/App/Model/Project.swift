@@ -105,7 +105,7 @@ enum PlayMode: Int, Codable, CaseIterable, Identifiable {
 
 /// Réglages globaux, dans le même ordre que SC_G_* côté C++.
 enum GlobalParam: Int32 {
-    case reverbDecay = 0, reverbDamp, delaySteps, delayFeedback, delayTone, delayPingPong
+    case reverbDecay = 0, reverbDamp, delaySteps, delayFeedback, delayTone, delayPingPong, clipSoft
 }
 
 /// Types de saturation (SC_P_DRIVE_TYPE).
@@ -365,6 +365,7 @@ struct Project: Codable {
     var delayFeedback: Float = 0.4
     var delayTone: Float = 0.6
     var delayPingPong = true
+    var clipSoft: Float = 0.3           // clipper du master : 0 dur .. 1 doux
     var pads = (0..<Layout.pads).map { PadConfig(kind: PadKind.defaultFor(pad: $0)) }
     var steps: [StepData] = []
     var patternLengths = [Int](repeating: 16, count: Layout.patterns)
@@ -398,6 +399,7 @@ struct Project: Codable {
         delaySteps = try c.decodeIfPresent(Float.self, forKey: .delaySteps) ?? d.delaySteps
         delayFeedback = try c.decodeIfPresent(Float.self, forKey: .delayFeedback) ?? d.delayFeedback
         delayTone = try c.decodeIfPresent(Float.self, forKey: .delayTone) ?? d.delayTone
+        clipSoft = try c.decodeIfPresent(Float.self, forKey: .clipSoft) ?? d.clipSoft
         delayPingPong = try c.decodeIfPresent(Bool.self, forKey: .delayPingPong) ?? d.delayPingPong
         var loadedPads = try c.decodeIfPresent([PadConfig].self, forKey: .pads) ?? d.pads
         while loadedPads.count < Layout.pads { loadedPads.append(PadConfig(kind: PadKind.defaultFor(pad: loadedPads.count))) }
