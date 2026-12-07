@@ -209,7 +209,9 @@ Les réglages (volume, pan, filtre, hauteur, vitesse du stretch) s'appliquent to
 
 - ● armé : jouer, sons ou fx s'enregistrent. À l'arrêt, le premier coup lance
   la lecture et tombe sur le pas 1.
-- Mode fx : les effets tenus s'enregistrent et rejouent à chaque tour.
+- Mode fx : les effets tenus s'enregistrent et rejouent à chaque tour. Le tour des
+  effets dure autant que la plus longue séquence du pattern : avec une piste de 64 pas,
+  ils s'enregistrent sur 64 pas au lieu de se répéter tous les 16.
   « no fx » (maintenir) coupe tout et efface les effets des pas touchés.
 - fx « reverse » (comme le PO-33) : chaque son déclenché pendant qu'il est
   tenu (ou enregistré sur le pas) joue à l'envers ; le rythme ne bouge pas.
@@ -252,13 +254,23 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
 - **Appui long sur la mascotte** : visualiseur plein écran. Rien d'autre que l'image
   tant que tu ne touches pas l'écran. Un tap fait apparaître ✕ (fermer) et le choix
   du visualiseur, qui se cachent seuls au bout de 3 s. L'écran ne se met pas en veille.
-- Quatre visages, tous dans la couleur d'accent du thème :
-  - **face** : un vrai visage en nuage de points, façon capture Kinect. Il change
+- Six visualiseurs, tous dans la couleur d'accent du thème :
+  - **face** : une vraie tête scannée, vue comme par un capteur Kinect (grille de
+    points ronds). La tête reste immobile, seules les expressions bougent. Elle change
     d'humeur à chaque mesure (endormi, surpris, triste, cri, grand sourire, sourcil
     levé, rictus, joues gonflées, moue, grimace) selon l'intensité du morceau.
     Clap = tic d'un côté (joue + œil, rictus, clin d'œil ou sursaut), hats = sourcils,
     basse = mâchoire et dents, kick = le regard saute, drop = yeux grands ouverts
     qui s'allument. Yeux fermés dans l'intro et les breaks.
+  - **hands** : des mains en points tramés qui montent du bas de l'écran (11 gestes
+    tirés de vraies photos). Kick = la grande main change de geste, clap = les mains
+    des côtés font un signe (cornes, pistolet, index), hats = les doigts tremblent,
+    basse = les bras montent, drop = mains tendues vers le haut, grandes ouvertes.
+  - **mascot** : la mascotte au centre en gros points, avec ses pas habituels
+    (tempo, hakken, sommeil, réactions aux fx), entourée de glitchs en pointillé.
+    Kick = blocs de mémoire corrompus et une ligne du corps qui se décale, clap =
+    bandes de l'écran arrachées, hats = pixels morts, basse = coulures sous ses pieds,
+    drop = clones corrompus et fenêtres d'erreur.
   - **giant** : un visage géant couché dans l'eau, une minuscule silhouette devant.
     Il respire avec la basse, les kicks font onduler l'eau, un œil s'ouvre au drop.
   - **sun** : un soleil au visage endormi. Le sub gonfle le halo, les hats lancent
@@ -268,7 +280,10 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
 - Ce qui fait réagir les visages : chaque pad déclenché (classé kick, snare/clap ou
   hat d'après le début de son son) et l'analyse du son de sortie (FFT : graves,
   mediums, aigus, attaques), donc ça marche aussi avec une boucle sur un seul pad.
-- Géométrie du visage « face » : modèle canonique MediaPipe (Google, licence Apache 2.0).
+- Tête du visualiseur « face » : « Infinite, 3D Head Scan » par Lee Perry-Smith
+  (Infinite Realities), licence Creative Commons Attribution 3.0
+  (https://creativecommons.org/licenses/by/3.0/). Le scan a été converti en carte
+  de profondeur, de normales et de texture (Resources/VisFace.json).
 
 ## Réglages
 

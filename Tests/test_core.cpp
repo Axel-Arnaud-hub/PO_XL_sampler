@@ -298,6 +298,17 @@ int main(){
     snprintf(m,96,"effet enregistré sur %d pas",rec); CHECK(rec>=3&&rec<=5,m);
     sc_set_recording(c,1); sc_set_no_fx(c,1); for(int b=0;b<200;b++) sc_render(c,ol.data(),orr.data(),256); sc_set_no_fx(c,0); sc_set_recording(c,0);
     rec=0; for(int st=0;st<8;st++) if(sc_get_fx_automation(c,0,st)) rec++; CHECK(rec==0,"no fx efface l'automation");
+    // effets enregistrés sur la plus longue séquence du pattern (piste de 16 pas, pattern de 8)
+    sc_set_playing(c,0); run(4,peak,bad);
+    sc_clear_pattern(c,0); sc_clear_fx_automation(c,0); sc_set_pattern_length(c,0,8); sc_set_track_length(c,0,0,16);
+    sc_set_recording(c,1); sc_set_playing(c,1);
+    sc_set_fx(c,SC_FX_LOWPASS,1); for(int b=0;b<94;b++) sc_render(c,ol.data(),orr.data(),256); sc_set_fx(c,SC_FX_LOWPASS,0);
+    for(int b=0;b<188;b++) sc_render(c,ol.data(),orr.data(),256);
+    sc_set_fx(c,SC_FX_HIGHPASS,1); for(int b=0;b<80;b++) sc_render(c,ol.data(),orr.data(),256); sc_set_fx(c,SC_FX_HIGHPASS,0); sc_set_recording(c,0);
+    { int lpA=0,hpB=0,lpB=0,hpA=0; for(int st=0;st<8;st++){ int m2=sc_get_fx_automation(c,0,st); lpA+=!!(m2&(1<<SC_FX_LOWPASS)); hpA+=!!(m2&(1<<SC_FX_HIGHPASS)); }
+      for(int st=8;st<16;st++){ int m2=sc_get_fx_automation(c,0,st); lpB+=!!(m2&(1<<SC_FX_LOWPASS)); hpB+=!!(m2&(1<<SC_FX_HIGHPASS)); }
+      snprintf(m,96,"fx sur 16 pas : lp %d/%d hp %d/%d (1re/2e moitié)",lpA,lpB,hpA,hpB); CHECK(lpA>=3&&lpB==0&&hpA==0&&hpB>=3,m); }
+    sc_set_track_length(c,0,0,0);
     // bouton stop : tout se tait
     sc_set_playing(c,0); for(int p=0;p<8;p++) sc_trigger(c,p,1,0,-1); run(4,peak,bad); sc_stop_all(c); run(4,peak,bad);
     CHECK(sc_active_pads(c,0)==0,"stop coupe tous les sons");

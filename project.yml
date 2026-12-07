@@ -19,6 +19,8 @@ targets:
       - path: Resources/Assets.xcassets
       - path: Resources/VisFace.json
         buildPhase: resources
+      - path: Resources/VisHands.json
+        buildPhase: resources
     info:
       path: Resources/Info.plist
       properties:
@@ -40,7 +42,7 @@ targets:
         PRODUCT_NAME: Sampler
         SWIFT_OBJC_BRIDGING_HEADER: Sources/App/Sampler-Bridging-Header.h
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "1.33.0"
-        CURRENT_PROJECT_VERSION: "50"
+        MARKETING_VERSION: "1.34.0"
+        CURRENT_PROJECT_VERSION: "51"
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
