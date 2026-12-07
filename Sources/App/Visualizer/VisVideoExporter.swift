@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreGraphics
 import CoreVideo
@@ -9,10 +10,9 @@ import Foundation
 /// font réagir les scènes exactement comme en direct.
 enum VisVideoExporter {
     static let width = 1080, height = 1920, fps = 30
-    static let renderW = 720, renderH = 1280   // scènes dessinées à la densité du direct, puis agrandies
     static let block = 256   // un repère du moteur tous les 256 échantillons
 
-    enum ExportError: Error { case writer, encode, merge }
+    enum ExportError: Error { case writer, encode, merge, cancelled }
 
     struct Timeline {
         var steps: [Int32]
@@ -23,7 +23,7 @@ enum VisVideoExporter {
     /// `progress` est appelé (hors fil principal) avec une valeur 0..1.
     static func export(kind: VisKind, left: [Float], right: [Float], sampleRate: Double, timeline: Timeline,
                        tempo: Float, tint: VisColor, audioURL: URL, to url: URL,
-                       progress: (Double) -> Void) throws {
+                       isCancelled: () -> Bool, progress: (Double) -> Void) throws {
         let dir = url.deletingLastPathComponent()
         let videoOnly = dir.appendingPathComponent("video-only.mp4")
         try? FileManager.default.removeItem(at: videoOnly)
@@ -36,7 +36,9 @@ enum VisVideoExporter {
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 14_000_000,
+                AVVideoAverageBitRateKey: 24_000_000,
+                AVVideoMaxKeyFrameIntervalKey: fps,          // une image clé par seconde : pas de dérive
+                AVVideoMaxKeyFrameIntervalDurationKey: 1.0,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
             ],
         ]
@@ -56,11 +58,11 @@ enum VisVideoExporter {
         let mono = (0..<frames).map { 0.5 * (left[$0] + right[$0]) }
         let duration = Double(frames) / sampleRate
         let total = max(1, Int((duration * Double(fps)).rounded(.up)))
-        let raster = VisRaster(w: renderW, h: renderH)
+        let raster = VisRaster(w: width, h: height)   // dessiné à la taille finale, sans mise à l'échelle
         let analyzer = VisAnalyzer(sampleRate: sampleRate)
         let nb = timeline.steps.count
         var cursor = 0   // bloc de repères de l'image en cours
-        let scene = kind.make(w: renderW, h: renderH) {
+        let scene = kind.make(w: width, h: height) {
             guard cursor < nb else { return MascotInput() }
             let s = Int(timeline.steps[cursor])
             return MascotInput(step: s, playing: s >= 0, fx: Int(timeline.fx[cursor]))
@@ -68,8 +70,9 @@ enum VisVideoExporter {
         if let m = scene as? VisMascotScene { m.tempo = Double(tempo) }
         let dt = 1.0 / Double(fps)
 
-        try mono.withUnsafeBufferPointer { mp in
+        do { try mono.withUnsafeBufferPointer { mp in
             for f in 0..<total {
+                if isCancelled() { throw ExportError.cancelled }
                 let t = Double(f) * dt
                 let end = min(frames, Int(t * sampleRate))
                 cursor = min(max(0, nb - 1), end / block)
@@ -77,19 +80,30 @@ enum VisVideoExporter {
                 if nb > 0 { for c in 0..<5 { now[c] = timeline.hits[cursor * 5 + c] } }
                 let F = analyzer.listen(mono: mp, end: end, now: now, t: t, dt: dt)
                 scene.draw(F, raster, tint)
-                guard let image = raster.image() else { throw ExportError.encode }
-                while !input.isReadyForMoreMediaData { usleep(2000) }
+                while !input.isReadyForMoreMediaData {
+                    if isCancelled() { throw ExportError.cancelled }
+                    if writer.status == .failed { throw ExportError.encode }
+                    usleep(2000)
+                }
                 guard let pool = adaptor.pixelBufferPool else { throw ExportError.encode }
                 var pb: CVPixelBuffer?
                 CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
                 guard let buffer = pb else { throw ExportError.encode }
                 CVPixelBufferLockBaseAddress(buffer, [])
-                if let ctx = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
-                                       bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-                                       space: CGColorSpaceCreateDeviceRGB(),
-                                       bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
-                    ctx.interpolationQuality = .high
-                    ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                // toile R G B X -> image vidéo B G R A, pixel pour pixel (chaque image est entièrement réécrite)
+                if let base = CVPixelBufferGetBaseAddress(buffer) {
+                    var src = vImage_Buffer(data: raster.px, height: vImagePixelCount(height), width: vImagePixelCount(width),
+                                            rowBytes: width * 4)
+                    var dst = vImage_Buffer(data: base, height: vImagePixelCount(height), width: vImagePixelCount(width),
+                                            rowBytes: CVPixelBufferGetBytesPerRow(buffer))
+                    let map: [UInt8] = [2, 1, 0, 3]
+                    vImagePermuteChannels_ARGB8888(&src, &dst, map, vImage_Flags(kvImageNoFlags))
+                    let bpr = CVPixelBufferGetBytesPerRow(buffer)
+                    let p = base.assumingMemoryBound(to: UInt8.self)
+                    for y in 0..<height {
+                        var o = y * bpr + 3
+                        for _ in 0..<width { p[o] = 255; o += 4 }
+                    }
                 }
                 CVPixelBufferUnlockBaseAddress(buffer, [])
                 if !adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: CMTimeScale(fps))) {
@@ -97,6 +111,10 @@ enum VisVideoExporter {
                 }
                 if f % 15 == 0 { progress(0.95 * Double(f) / Double(total)) }
             }
+        } } catch {
+            writer.cancelWriting()
+            try? FileManager.default.removeItem(at: videoOnly)
+            throw error
         }
         input.markAsFinished()
         let done = DispatchSemaphore(value: 0)

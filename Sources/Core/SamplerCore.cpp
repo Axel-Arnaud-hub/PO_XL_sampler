@@ -666,6 +666,8 @@ struct SamplerCore {
         return sr * 60.0 / b / 4.0;  // un pas = une double-croche
     }
 
+    bool anySoloNow = false;  // un pad en solo (relu à chaque bloc)
+
     bool padAudible(int pad, bool anySolo, int pat = -1) const {
         if (mute[pad].load(std::memory_order_relaxed)) return false;
         if (pat < 0) pat = currentPattern.load(std::memory_order_relaxed);
@@ -678,6 +680,8 @@ struct SamplerCore {
     // slice >= 0 : joue seulement ce morceau (pads batterie)
     void startVoice(int pad, float velocity, float semitones, int slice = -1, bool fromSeq = false,
                     float ovStart = -1, float ovEnd = -1) {
+        if (!(velocity > 0.0f)) return;                          // vélocité nulle : rien ne joue
+        if (!fromSeq && !padAudible(pad, anySoloNow)) return;    // pad muté joué au doigt : silence, pas de clic
         if (padBass[pad].load(std::memory_order_relaxed)) {
             startBassVoice(pad, velocity, semitones);
             return;
@@ -1354,7 +1358,15 @@ struct SamplerCore {
         const float semis = drum ? 0.0f : static_cast<float>(note);
         const int slice = drum ? note : -1;
         // vélocité minimale (1/255) = pas muet : il coupe la voix d'un pad mono sans rien jouer
-        const float velF = vel <= 1 ? 0.0f : vel / 255.0f;
+        if (vel <= 1) {
+            if (padPoly[pad].load(std::memory_order_relaxed) <= 1) fadePadVoices(pad, 0.002 * sr);
+            if (retrig[pad].left > 0) {
+                retrig[pad].left = 0;
+                --retrigActive;
+            }
+            return;
+        }
+        const float velF = vel / 255.0f;
         startVoice(pad, velF, semis, slice, true, s0, s1);
         setGate(pad, stepLen[idx * (kChord + 1)].load(std::memory_order_relaxed), sps);
         for (int c = 0; c < kChord; ++c) {  // notes de l'accord
@@ -1787,6 +1799,7 @@ struct SamplerCore {
                 anySolo = true;
                 break;
             }
+        anySoloNow = anySolo;
         // pads mutés : fondu des voix en cours
         for (auto &v : voices)
             if (v.active && !v.stopping && !padAudible(v.pad, anySolo)) {

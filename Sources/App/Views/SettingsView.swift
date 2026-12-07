@@ -184,16 +184,6 @@ struct SettingsView: View {
                         Button("Video · chain") { startVideo(chain: true) }
                             .disabled(state.exporting)
                     }
-                    if state.exporting {
-                        HStack {
-                            ProgressView()
-                            if let p = state.videoProgress {
-                                Text("rendering… \(Int(p * 100)) %").foregroundStyle(Theme.dim)
-                            } else {
-                                Text("rendering…").foregroundStyle(Theme.dim)
-                            }
-                        }
-                    }
                 }
             }
             .listStyle(.plain)
@@ -244,6 +234,9 @@ struct SettingsView: View {
                 ExportPicker(urls: files.urls).ignoresSafeArea()
             }
             .interactiveDismissDisabled(state.exporting)
+            .overlay {
+                if state.exporting { RenderOverlay() }
+            }
             .alert("Save as", isPresented: $askSaveAs) {
                 TextField("name", text: $saveAsName)
                 Button("Cancel", role: .cancel) {}
@@ -288,6 +281,63 @@ struct SettingsView: View {
         Task {
             try? await Task.sleep(for: .seconds(4))
             savedNote = nil
+        }
+    }
+}
+
+/// Fenêtre de rendu : bloque l'interface, montre la progression, seul bouton possible : annuler.
+struct RenderOverlay: View {
+    @EnvironmentObject private var state: AppState
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.7).ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {}
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("> render · " + state.renderTitle).font(Theme.mono(13, .semibold)).foregroundStyle(Theme.text)
+                    Spacer()
+                    if let p = state.renderProgress {
+                        Text("\(Int(p * 100)) %").font(Theme.mono(13)).foregroundStyle(state.accent.color)
+                    }
+                }
+                RenderBar(progress: state.renderProgress, accent: state.accent.color)
+                    .frame(height: 10)
+                HStack {
+                    Spacer()
+                    PillButton(title: "cancel", accent: state.accent.color) { state.cancelRender() }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 320)
+            .background(Theme.background)
+            .termBox(state.accent.color)
+        }
+    }
+}
+
+/// Barre de progression façon terminal ; sans valeur, un bloc qui va et vient.
+private struct RenderBar: View {
+    let progress: Double?
+    let accent: Color
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: progress != nil)) { tl in
+            GeometryReader { geo in
+                let w = geo.size.width
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Theme.surface)
+                    if let p = progress {
+                        Rectangle().fill(accent).frame(width: max(0, min(1, p)) * w)
+                    } else {
+                        let ph = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+                        let x = (ph < 0.5 ? ph * 2 : 2 - ph * 2) * w * 0.75
+                        Rectangle().fill(accent).frame(width: w * 0.25).offset(x: x)
+                    }
+                }
+            }
+            .termBox(Theme.lineStrong)
         }
     }
 }

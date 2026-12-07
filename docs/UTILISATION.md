@@ -14,7 +14,7 @@ ce que font les pads, celui du dessous choisit la banque (A à D, soit 64 pads).
 | **jouer** | joue le son choisi : 16 notes de la gamme (son mélodique) ou ses 16 chops (son batterie) |
 | **pas** | allume ou éteint un pas. Le pas prend la note active : dernière note jouée en mode jouer ou réglée sur un pas tenu |
 | **fx** | active un effet tant que le doigt reste posé |
-| **mix** | mute du pad sur le pattern affiché seulement (chaque pattern a ses mutes, copiés avec « copy pN »), ou solo si « solo » est allumé. L'onde du master sur un pas s'affiche au-dessus |
+| **mix** | mute du pad sur le pattern affiché seulement (un pad muté ne joue plus rien, même au doigt) (chaque pattern a ses mutes, copiés avec « copy pN »), ou solo si « solo » est allumé. L'onde du master sur un pas s'affiche au-dessus |
 | **pat** | choisit le pattern. Au-dessus des pads, la chaîne en 16 cases (voir « Chaîne ») |
 
 ## Sons mélodiques et sons batterie
@@ -111,7 +111,10 @@ vertical 1080 × 1920, 30 images/s (H.264 + AAC 256 kb/s), prêt pour un story
 ou un réel. Tape un nom, puis touche le visualiseur voulu (face, hands, mascot,
 giant, sun, ghost). Il réagit exactement comme en direct : déclenchements des
 pads, fx enregistrés, pas et tempo pour la mascotte, couleur d'accent du thème.
-Le rendu prend du temps (le pourcentage s'affiche) : garde l'appli ouverte.
+Pendant un rendu (mix, stems ou vidéo), une fenêtre montre la progression et
+bloque le reste ; « cancel » l'arrête. Tu peux quitter l'appli : le rendu
+continue en arrière-plan (iOS 26 : la progression s'affiche aussi dans le
+système). Si iOS coupe la tâche, le rendu s'arrête proprement.
 Puis choisis le dossier où l'enregistrer.
 
 ## Stems pour FL Studio
@@ -203,7 +206,7 @@ Les réglages (volume, pan, filtre, hauteur, vitesse du stretch) s'appliquent to
 
 - Tap sur un pas : allumé / éteint. **Appui long** : réglages du pas (note ou
   chop, vélocité, début et fin du sample propres au pas, retrig ×2 à ×8).
-  Vélocité à 0 % : le pas reste allumé mais muet, il coupe le son d'un pad mono.
+  Vélocité à 0 % : le pas reste allumé mais ne joue rien (synthé basse compris), il coupe le son d'un pad mono.
   **Accords** : « + note » ajoute jusqu'à 3 notes (ou chops) jouées avec celle du
   pas, réglables avec − / + / ±12, ✕ pour en retirer une. Le pad passe en 4 voix
   s'il était mono. En enregistrement live, des notes jouées ensemble (moins de

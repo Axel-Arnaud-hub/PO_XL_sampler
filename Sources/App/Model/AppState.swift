@@ -1611,7 +1611,7 @@ final class AppState: ObservableObject {
         let pat = Int32(pattern)
         let useChain: Int32 = chain && project.chainOn && !project.chain.isEmpty ? 1 : 0
         let file = Self.fileSafe(name, fallback: "mix") + " \(Int(project.tempo.rounded()))bpm." + (m4a ? "m4a" : "wav")
-        exporting = true
+        let (cancel, _) = beginRender("mix")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let tail = Int(sr * 8)
             let frames = Int(sc_stem_frames(core, pat, useChain)) + tail
@@ -1620,7 +1620,7 @@ final class AppState: ObservableObject {
                 var l = [Float](repeating: 0, count: frames)
                 var r = [Float](repeating: 0, count: frames)
                 let n = Int(sc_bounce_mix(core, pat, useChain, Int32(tail), &l, &r, Int32(frames)))
-                if n > 0 {
+                if n > 0 && !cancel.isCancelled {
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Mix", isDirectory: true)
                     try? FileManager.default.removeItem(at: dir)
                     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1635,14 +1635,41 @@ final class AppState: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
-                self?.exporting = false
+                self?.endRender(success: !urls.isEmpty)
+                if cancel.isCancelled { done([]); return }
                 if urls.isEmpty { self?.message = "export failed" }
                 done(urls)
             }
         }
     }
 
-    @Published var videoProgress: Double? = nil   // export vidéo en cours (0..1)
+    @Published var renderTitle = ""                  // fenêtre de rendu (mix, stems, vidéo)
+    @Published var renderProgress: Double? = nil     // 0..1, nil = indéterminé
+    private var renderCancel: RenderCancel?
+    private var renderBackground: BackgroundRender?
+
+    /// Démarre un rendu : fenêtre bloquante avec progression et « cancel », et tâche de fond.
+    private func beginRender(_ title: String) -> (RenderCancel, BackgroundRender) {
+        let cancel = RenderCancel(), bg = BackgroundRender()
+        renderCancel = cancel
+        renderBackground = bg
+        renderTitle = title
+        renderProgress = nil
+        exporting = true
+        bg.start(title: title, cancel: cancel)
+        return (cancel, bg)
+    }
+
+    /// Fin d'un rendu (fil principal).
+    private func endRender(success: Bool) {
+        renderBackground?.finish(success: success)
+        renderBackground = nil
+        renderCancel = nil
+        renderProgress = nil
+        exporting = false
+    }
+
+    func cancelRender() { renderCancel?.cancel() }
 
     /// Export vidéo : mix rendu hors temps réel (pattern ou chaîne) + un visualiseur dessiné sur ce son, en .mp4.
     func exportVideo(chain: Bool, kind: VisKind, name: String, done: @escaping (URL?) -> Void) {
@@ -1653,8 +1680,8 @@ final class AppState: ObservableObject {
         let base = Self.fileSafe(name, fallback: "video") + " \(Int(project.tempo.rounded()))bpm"
         let tempo = project.tempo
         let tint = accent.visTint
-        exporting = true
-        videoProgress = 0
+        let (cancel, bg) = beginRender("video · \(kind.rawValue)")
+        renderProgress = 0
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let tail = Int(sr * 4)
             let frames = Int(sc_stem_frames(core, pat, useChain)) + tail
@@ -1668,7 +1695,7 @@ final class AppState: ObservableObject {
                 var hits = [UInt32](repeating: 0, count: blocks * 5)
                 let n = Int(sc_bounce_mix_timeline(core, pat, useChain, Int32(tail), &l, &r, Int32(frames),
                                                    &steps, &fx, &hits, Int32(blocks)))
-                if n > 0 {
+                if n > 0 && !cancel.isCancelled {
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Video", isDirectory: true)
                     try? FileManager.default.removeItem(at: dir)
                     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1682,19 +1709,23 @@ final class AppState: ObservableObject {
                         let tl = VisVideoExporter.Timeline(steps: Array(steps.prefix(nb)), fx: Array(fx.prefix(nb)),
                                                            hits: Array(hits.prefix(nb * 5)))
                         try VisVideoExporter.export(kind: kind, left: L, right: R, sampleRate: sr, timeline: tl,
-                                                    tempo: tempo, tint: tint, audioURL: audioURL, to: url) { p in
-                            DispatchQueue.main.async { self?.videoProgress = p }
+                                                    tempo: tempo, tint: tint, audioURL: audioURL, to: url,
+                                                    isCancelled: { cancel.isCancelled }) { p in
+                            let q = 0.03 + 0.97 * p
+                            bg.progress(q)
+                            DispatchQueue.main.async { self?.renderProgress = q }
                         }
                         try? FileManager.default.removeItem(at: audioURL)
                         result = url
                     } catch {
-                        Log.write("Vidéo impossible : \(error.localizedDescription)")
+                        try? FileManager.default.removeItem(at: audioURL)
+                        if !cancel.isCancelled { Log.write("Vidéo impossible : \(error)") }
                     }
                 }
             }
             DispatchQueue.main.async {
-                self?.exporting = false
-                self?.videoProgress = nil
+                self?.endRender(success: result != nil)
+                if cancel.isCancelled { done(nil); return }
                 if result == nil { self?.message = "export failed" }
                 done(result)
             }
@@ -1717,7 +1748,7 @@ final class AppState: ObservableObject {
             let n = project.pads[pad].name.trimmingCharacters(in: .whitespaces)
             return Self.fileSafe(n.isEmpty ? padLabel(pad) : "\(padLabel(pad)) \(n)", fallback: padLabel(pad))
         }
-        exporting = true
+        let (cancel, bg) = beginRender("stems")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let frames = Int(sc_stem_frames(core, pat, useChain))
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Stems", isDirectory: true)
@@ -1726,6 +1757,10 @@ final class AppState: ObservableObject {
             var urls: [URL] = []
             if frames > 0 {
                 for (i, pad) in pads.enumerated() {
+                    if cancel.isCancelled { break }
+                    let p = Double(i) / Double(pads.count)
+                    bg.progress(p)
+                    DispatchQueue.main.async { self?.renderProgress = p }
                     var l = [Float](repeating: 0, count: frames)
                     var r = [Float](repeating: 0, count: frames)
                     let n = Int(sc_bounce_stem(core, Int32(pad), pat, useChain, &l, &r, Int32(frames)))
@@ -1740,7 +1775,8 @@ final class AppState: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
-                self?.exporting = false
+                self?.endRender(success: !urls.isEmpty)
+                if cancel.isCancelled { done([]); return }
                 if urls.isEmpty { self?.message = "export failed" }
                 done(urls)
             }

@@ -709,6 +709,23 @@ snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4
     float early=0, late=0; for(int i=12000;i<20000;i++) early=std::max(early,fabsf(L[i])); for(int i=34000;i<46000;i++) late=std::max(late,fabsf(L[i]));
     char m[128]; snprintf(m,128,"pas à 0 %% : coupe le pad mono (%.2f avant, %.3f après)",early,late);
     CHECK(early>0.3f && late<0.01f,m); sc_destroy(b); }
+  { // pad muté joué au doigt : silence total ; pas à 0 % : rien ne sort (sample et basse)
+    auto*b=sc_create(48000); int ns=24000; std::vector<float> sn(ns); for(int i=0;i<ns;i++) sn[i]=0.5f*sinf(2*M_PI*220*i/48000.0);
+    sc_load_sample(b,0,sn.data(),sn.data(),ns); sc_set_pad_sample(b,0,0); sc_set_mute(b,0,1);
+    std::vector<float> L(256),R(256); float pk=0;
+    for(int k=0;k<8;k++){ sc_trigger(b,0,1,0,-1); for(int j=0;j<4;j++){ sc_render(b,L.data(),R.data(),256); for(int i=0;i<256;i++) pk=std::max(pk,std::max(fabsf(L[i]),fabsf(R[i]))); } }
+    char m[128]; snprintf(m,128,"pad muté joué au doigt : crête %.6f",pk); CHECK(pk==0.0f,m);
+    sc_set_mute(b,0,0); pk=0; sc_trigger(b,0,1,0,-1); for(int j=0;j<4;j++){ sc_render(b,L.data(),R.data(),256); for(int i=0;i<256;i++) pk=std::max(pk,fabsf(L[i])); }
+    CHECK(pk>0.2f,"pad démuté rejoue");
+    sc_stop_all(b); for(int j=0;j<40;j++) sc_render(b,L.data(),R.data(),256);
+    float bp[SC_B_COUNT]={0,10,0.5f,0.4f,0,12,15,350,0.45f,0.8f,80,1,200,0.5f,0,0.75f,1};
+    sc_set_pad_bass(b,5,bp,SC_B_COUNT);
+    sc_clear_pattern(b,0); sc_set_tempo(b,120);
+    for(int st=0;st<16;st+=2){ sc_set_step(b,0,5,st,0.001f,0); sc_set_step(b,0,0,st+1,0.001f,0); }
+    sc_set_playing(b,1); pk=0;
+    for(int j=0;j<400;j++){ sc_render(b,L.data(),R.data(),256); for(int i=0;i<256;i++) pk=std::max(pk,std::max(fabsf(L[i]),fabsf(R[i]))); }
+    snprintf(m,128,"pas à 0 %% (basse et sample) : crête %.6f",pk); CHECK(pk<1e-4f,m);
+    sc_destroy(b); }
   // arpégiateur : montant, descendant, montant puis descendant
   { char m[160];
     for(int mode=1;mode<=3;mode++){
