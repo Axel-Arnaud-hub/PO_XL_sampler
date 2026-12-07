@@ -22,6 +22,10 @@ final class VisFaceScanScene: VisScene {
     private var eyes: [[Double]] = [[-3, 2.1, 1.7, 0.3], [3, 2.1, 1.7, 0.3]]
     private var mw = 2.55
     private let face = FaceRig()
+    private let fxState = VisFxState()
+    private let fxClock = VisFxClock()
+    private let post: VisFxPost
+    private var V: [Float]
     private var flash = 0.0, scat = 0.0
 
     // grille du capteur
@@ -38,6 +42,8 @@ final class VisFaceScanScene: VisScene {
         gh = Int((Double(h) / cell).rounded(.up))
         sum = [Float](repeating: 0, count: gw * gh)
         cnt = [UInt16](repeating: 0, count: gw * gh)
+        V = [Float](repeating: 0, count: gw * gh)
+        post = VisFxPost(gw: gw, gh: gh, kind: .face)
         build(perPx: 2)
     }
 
@@ -149,8 +155,11 @@ final class VisFaceScanScene: VisScene {
         }
     }
 
-    func draw(_ F: VisFrame, _ R: VisRaster, _ tint: VisColor) {
+    func draw(_ F0: VisFrame, _ R: VisRaster, _ tint: VisColor) {
+        fxState.update(mask: F0.fx, dt: F0.dt)
+        let F = fxClock.advance(F0, fxState)   // half speed / tape stop ralentissent la scène
         face.update(F)
+        face.applyFx(fxState, beat: fxClock.beat, tape: fxClock.tape)
         if F.hitKick { flash = 1; scat = 1 }
         flash *= exp(-F.dt * 9)
         scat *= exp(-F.dt * 5)
@@ -242,21 +251,41 @@ final class VisFaceScanScene: VisScene {
                 }
             }
         }
-        // grille de points ronds, niveaux quantifiés comme un capteur ; hautes lumières vers le blanc
+        // niveaux quantifiés comme un capteur, puis réactions aux fx sur la grille
+        for i in 0..<V.count {
+            let n = cnt[i]
+            V[i] = n == 0 ? 0 : (min(1.4, sum[i] / Float(n) * 1.25) * 6).rounded() / 6
+        }
+        post.tempoHint = F0.tempo
+        post.run(&V, dt: F0.dt, T: F0.t, beat: fxClock.beat, fx: fxState, tape: fxClock.tape)
+        // grille de points ronds ; hautes lumières vers le blanc ; bitcrush = gros blocs carrés
         R.clear()
+        let k = post.crush
         let r = cell * 0.36
-        for gy in 0..<gh {
-            for gx in 0..<gw {
-                let i = gy * gw + gx
-                let n = cnt[i]
-                if n == 0 { continue }
-                var v = Double(min(1.4, sum[i] / Float(n) * 1.25))
-                v = (v * 6).rounded() / 6
-                if v <= 0.02 { continue }
-                let hi = max(0, v - 0.75)
-                let col = VisColor(min(255, tint.r * v + 255 * hi), min(255, tint.g * v + 255 * hi), min(255, tint.b * v + 255 * hi))
-                R.disc(Double(gx) * cell + cell / 2, Double(gy) * cell + cell / 2, r, col)
+        var gy = 0
+        while gy < gh {
+            var gx = 0
+            while gx < gw {
+                var v: Double
+                if k == 1 {
+                    v = Double(V[gy * gw + gx])
+                } else {
+                    var s: Float = 0, m = 0
+                    for a in 0..<k where gy + a < gh { for b in 0..<k where gx + b < gw { s += V[(gy + a) * gw + gx + b]; m += 1 } }
+                    v = (Double(s / Float(max(1, m))) * 3).rounded() / 3
+                }
+                if v > 0.02 {
+                    let hi = max(0, v - 0.75)
+                    let col = VisColor(min(255, tint.r * v + 255 * hi), min(255, tint.g * v + 255 * hi), min(255, tint.b * v + 255 * hi))
+                    if k == 1 {
+                        R.disc(Double(gx) * cell + cell / 2, Double(gy) * cell + cell / 2, r, col)
+                    } else {
+                        R.fillRect(Double(gx) * cell + 1, Double(gy) * cell + 1, Double(k) * cell - 3, Double(k) * cell - 3, col, 1)
+                    }
+                }
+                gx += k
             }
+            gy += k
         }
         R.grain(0.12)
     }

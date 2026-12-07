@@ -34,6 +34,8 @@ final class VisHandsScene: VisScene {
         var mix = 1.0, reach = 0.0, jolt = 0.0, tw = 0.0
         // doigts étirés en formes absurdes : intensité, cible, durée restante, réglages tirés au hasard
         var str = 0.0, strT = 0.0, strHold = 0.0, sf = 0.2, sp = 0.0, wig = 0.0, amp = 1.0
+        // décalages imposés par les fx (angle, échelle, position)
+        var fxA = 0.0, fxS = 1.0, fxX = 0.0
         init(x: Double, y: Double, angle: Double, scale: Double, mirror: Bool, depth: Double,
              role: Role, pose: String, sw: Double, ph: Double) {
             self.x = x; self.y = y; self.angle = angle; self.scale = scale; self.mirror = mirror
@@ -58,12 +60,18 @@ final class VisHandsScene: VisScene {
     private var knuckle: [String: Double] = [:]   // rang des jointures de chaque geste
     private var energy = 0.0, emax = 0.4, kicks = 0
     private var rng = VisRNG()
+    private let fxState = VisFxState()
+    private let fxClock = VisFxClock()
+    private let post: VisFxPost
+    private var V: [Float]
 
     init(w: Int, h: Int) {
         cell = 5 * Double(w) / 780
         gw = Int((Double(w) / cell).rounded(.up))
         gh = Int((Double(h) / cell).rounded(.up))
         buf = [Double](repeating: 0, count: gw * gh)
+        V = [Float](repeating: 0, count: gw * gh)
+        post = VisFxPost(gw: gw, gh: gh, kind: .hands)
         var r = VisRNG(0xBADA55)
         hash = (0..<(gw * gh)).map { _ in r.next() }
         sprites = HandSprites.load()
@@ -88,9 +96,11 @@ final class VisHandsScene: VisScene {
         ]
     }
 
-    func draw(_ F: VisFrame, _ R: VisRaster, _ tint: VisColor) {
+    func draw(_ F0: VisFrame, _ R: VisRaster, _ tint: VisColor) {
         R.clear()
         guard let S = sprites else { return }
+        fxState.update(mask: F0.fx, dt: F0.dt)
+        let F = fxClock.advance(F0, fxState)   // half speed / tape stop ralentissent la scène
         let dt = F.dt, t = F.t
         energy += (F.level - energy) * (1 - exp(-dt / 1.2))
         emax = max(energy, 0.15, emax * exp(-dt / 40))
@@ -132,17 +142,19 @@ final class VisHandsScene: VisScene {
             hd.reach += (reachT - hd.reach) * (1 - exp(-dt * 4))
         }
 
+        applyFx(F)
+
         // rasterisation : chaque main = son sprite tourné et mis à l'échelle ; celles de devant recouvrent
         for i in 0..<buf.count { buf[i] = 0 }
         let SW = S.w, SH = S.h, SHd = Double(S.h)
         for hd in hands {
             guard let cur = S.poses[hd.pose] ?? S.poses.values.first else { continue }
             let old = S.poses[hd.prev] ?? cur
-            let a = hd.angle + sin(t * hd.sw + hd.ph) * 0.05 + hd.jolt * 0.1 * (hd.mirror ? -1 : 1)
-            let ca = cos(a), sa = sin(a), sc = hd.scale
+            let a = hd.angle + hd.fxA + sin(t * hd.sw + hd.ph) * 0.05 + hd.jolt * 0.1 * (hd.mirror ? -1 : 1)
+            let ca = cos(a), sa = sin(a), sc = hd.scale * hd.fxS
             let lum = 0.55 + 0.6 * hd.depth, flip = hd.mirror ? -1.0 : 1.0
             // le poignet du sprite est l'ancre ; la main monte avec reach
-            let ax = hd.x + sa * hd.reach * SHd * sc, ay = hd.y - ca * hd.reach * SHd * sc
+            let ax = hd.x + hd.fxX + sa * hd.reach * SHd * sc, ay = hd.y - ca * hd.reach * SHd * sc
             let wx = Double(SW) / 2, wy = SHd * S.wrist
             let Rr = SHd * sc * (1.6 + hd.str * 0.9)
             let K = knuckle[hd.pose] ?? SHd * 0.35
@@ -179,20 +191,94 @@ final class VisHandsScene: VisScene {
             }
         }
 
-        // tramage 1 bit : un point carré par cellule allumée, couleur de l'accent
+        // réactions aux fx sur la grille, puis tramage 1 bit : un point carré par cellule allumée
+        for i in 0..<V.count { V[i] = Float(buf[i]) }
+        post.tempoHint = F0.tempo
+        post.run(&V, dt: F0.dt, T: F0.t, beat: fxClock.beat, fx: fxState, tape: fxClock.tape)
         let cr = UInt8(max(0, min(255, tint.r))), cg = UInt8(max(0, min(255, tint.g))), cb = UInt8(max(0, min(255, tint.b)))
         let noise = 0.1 + 0.12 * F.hat
         let ds = max(2, Int((cell * 0.62).rounded()))
         let boost = 0.85 + 0.35 * F.level + 0.25 * F.kick
         let bayer = VisHandsScene.bayer
-        for gy in 0..<gh {
+        let k = post.crush
+        let big = max(2, Int((Double(k) * cell).rounded()) - 2)
+        var gy = 0
+        while gy < gh {
             let py = Int(Double(gy) * cell)
-            for gx in 0..<gw {
-                let v = buf[gy * gw + gx] * boost
+            var gx = 0
+            while gx < gw {
+                var v: Double
+                if k == 1 {
+                    v = Double(V[gy * gw + gx])
+                } else {
+                    var s: Float = 0, m = 0
+                    for a in 0..<k where gy + a < gh { for b in 0..<k where gx + b < gw { s += V[(gy + a) * gw + gx + b]; m += 1 } }
+                    v = Double(s / Float(max(1, m)))
+                }
+                v *= boost
                 let on: Bool
-                if v <= 0 { on = rng.next() < 0.0005 } else { on = v > bayer[(gy & 3) * 4 + (gx & 3)] + (rng.next() - 0.5) * noise }
-                if on { R.square(Int(Double(gx) * cell), py, ds, cr, cg, cb) }
+                if v <= 0 {
+                    on = rng.next() < 0.0005
+                } else {
+                    let th = k == 1 ? bayer[(gy & 3) * 4 + (gx & 3)] : bayer[((gy / k) & 3) * 4 + ((gx / k) & 3)]
+                    on = v > th + (rng.next() - 0.5) * noise
+                }
+                if on { R.square(Int(Double(gx) * cell), py, k == 1 ? ds : big, cr, cg, cb) }
+                gx += k
+            }
+            gy += k
+        }
+    }
+
+    /// Gestes, positions et angles forcés par les fx.
+    private func applyFx(_ F: VisFrame) {
+        let fx = fxState, beat = fxClock.beat
+        for hd in hands { hd.fxA = 0; hd.fxS = 1; hd.fxX = 0 }
+        func force(_ hd: Hand, _ pose: String, _ w: Double) { if w > 0.5 && hd.pose != pose { hd.setPose(pose) } }
+        var w = fx.g(.octUp)
+        if w > 0 { for hd in hands { hd.reach += (0.32 * hd.depth - hd.reach) * w * 0.2; hd.fxS = 1 - 0.18 * w; force(hd, "spread", w) } }
+        w = fx.g(.octDown)
+        if w > 0 { for hd in hands { hd.reach += (-0.2 - hd.reach) * w * 0.2; hd.fxS = 1 + 0.18 * w; force(hd, hd.role == .kick ? "clawpalm" : "pinch", w) } }
+        w = fx.g(.disto)
+        if w > 0 {
+            for hd in hands {
+                force(hd, "claw", w)
+                hd.fxA += (rng.next() - 0.5) * 0.16 * w
+                hd.tw = max(hd.tw, w)
+                hd.fxS *= 1 + 0.08 * w
             }
         }
+        w = fx.g(.hp)
+        if w > 0 {
+            for hd in hands {
+                hd.tw = max(hd.tw, w)
+                if rng.next() < 0.08 * w { hd.setPose(["point", "pointflat", "gun", "gun2"].randomElement() ?? "point") }
+            }
+        }
+        w = fx.g(.lp)
+        if w > 0 {
+            for hd in hands {
+                hd.fxA += 0.16 * w * sin(F.t * 1.1 + hd.ph)
+                hd.fxX += 2 * w * sin(F.t * 0.8 + hd.ph * 2)
+                force(hd, hd.role == .kick ? "open" : "spread", w)
+            }
+        }
+        w = fx.g(.tape)
+        if w > 0 { for hd in hands { hd.reach += (-0.6 - hd.reach) * fxClock.tape * w * 0.05 } }
+        w = fx.g(.dive)
+        if w > 0 {
+            let p = min(1, fx.heldG(.dive) / 1.5)
+            for hd in hands {
+                hd.strT = 1
+                hd.strHold = 0.2
+                hd.amp = 1 + 2.6 * p
+                hd.wig = 0.6
+                hd.reach += (-0.1 * p - hd.reach) * w * 0.05
+            }
+        }
+        w = fx.g(.pump)
+        if w > 0 { let d = exp(-(beat - beat.rounded(.down)) * 5); for hd in hands { hd.fxS *= 1 + 0.16 * w * d * hd.depth } }
+        w = fx.g(.unison)
+        if w > 0 { for hd in hands { hd.fxA += 0.04 * w * sin(F.t * 9 + hd.ph) } }
     }
 }

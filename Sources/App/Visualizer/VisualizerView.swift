@@ -171,7 +171,10 @@ final class VisRenderView: UIView {
         let t = CACurrentMediaTime() - start
         let dt = min(0.05, max(0.001, t - lastT))
         lastT = t
-        let F = analyzer.listen(core: core, t: t, dt: dt)
+        var F = analyzer.listen(core: core, t: t, dt: dt)
+        F.fx = Int(sc_get_active_fx(core))
+        F.step = Int(sc_get_step(core))
+        F.tempo = tempo
         scene.draw(F, raster, tint)
         layer.contents = raster.image()
     }

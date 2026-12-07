@@ -78,7 +78,12 @@ enum VisVideoExporter {
                 cursor = min(max(0, nb - 1), end / block)
                 var now = [UInt32](repeating: 0, count: 5)
                 if nb > 0 { for c in 0..<5 { now[c] = timeline.hits[cursor * 5 + c] } }
-                let F = analyzer.listen(mono: mp, end: end, now: now, t: t, dt: dt)
+                var F = analyzer.listen(mono: mp, end: end, now: now, t: t, dt: dt)
+                F.tempo = Double(tempo)
+                if nb > 0 {
+                    F.fx = Int(timeline.fx[cursor])
+                    F.step = Int(timeline.steps[cursor])
+                }
                 scene.draw(F, raster, tint)
                 while !input.isReadyForMoreMediaData {
                     if isCancelled() { throw ExportError.cancelled }

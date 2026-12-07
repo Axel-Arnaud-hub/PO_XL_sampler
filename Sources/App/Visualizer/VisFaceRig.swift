@@ -34,7 +34,7 @@ final class FaceRig {
     private(set) var isDrop = false
 
     // état interne
-    private var tw: [String: [Double]] = [:]
+    var tw: [String: [Double]] = [:]   // impulsions (tics), aussi forcées par les fx
     private var energy = 0.0, emax = 0.4
     private var gaze = [0.0, 0.0], blink = 0.0, jawPop = 0.0
     private var kicks = 0, mood = "sleep", hatSide = 0

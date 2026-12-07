@@ -309,6 +309,21 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
     des éruptions, le clap le fait grimacer, il ouvre les yeux au drop.
   - **ghost** : un visage pâle sous une éclipse noire, dans la brume. Chaque kick
     laisse un flou de bougé, le clap le dédouble.
+- **face** et **hands** réagissent aussi aux fx tenus ou enregistrés (et dans l'export
+  vidéo), plusieurs à la fois :
+  - loop : l'image tourne en boucle, crochets en pointillé ; repeat : le dernier temps
+    rejoué, le présent en trame dessous ; stutter : l'image figée, redessinée de haut
+    en bas à chaque répétition ;
+  - unison : des doubles en damier ; octave + : sourcils hauts, yeux ronds / mains
+    écartées qui montent ; octave − : visage lourd, mâchoire basse / poings plus gros ;
+  - reverse : masque en creux en miroir / mains qui tombent d'en haut ;
+  - filter lp : sous l'eau (yeux fermés, flou, bulles) ; filter hp : seulement les
+    arêtes, tics nerveux / mains qui pointent ; disto : rage, 2 niveaux, tremblement ;
+  - reverb : fantômes qui montent ; bitcrush : gros blocs ; scratch : on gratte dans
+    le temps avec un flou de vitesse ; tape stop : tout ralentit, s'affaisse, s'éteint ;
+  - ring mod : reflet chromé sur chaque temps ; pump : zoom et lumière qui s'écrase
+    sur le temps ; half speed : ralenti avec traînées ; pitch dive : le visage coule
+    et crie / les doigts fondent.
 - Ce qui fait réagir les visages : chaque pad déclenché (classé kick, snare/clap ou
   hat d'après le début de son son) et l'analyse du son de sortie (FFT : graves,
   mediums, aigus, attaques), donc ça marche aussi avec une boucle sur un seul pad.

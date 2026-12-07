@@ -9,6 +9,9 @@ struct VisFrame {
     var kick: Double = 0, snare: Double = 0, hat: Double = 0      // enveloppes après chaque coup
     var sub: Double = 0, low: Double = 0, mid: Double = 0, high: Double = 0, level: Double = 0
     var spec = [Double](repeating: 0, count: 64)                // spectre en 64 bandes log, 0..1
+    var fx = 0                                                   // fx punch-in actifs (masque)
+    var step = -1                                                // pas du séquenceur (-1 à l'arrêt)
+    var tempo = 120.0
 }
 
 /// Analyse du master : FFT 2048 (fenêtre de Blackman, comme l'AnalyserNode du canevas),
