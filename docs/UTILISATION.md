@@ -15,7 +15,7 @@ ce que font les pads, celui du dessous choisit la banque (A à D, soit 64 pads).
 | **pas** | allume ou éteint un pas. Le pas prend la note active : dernière note jouée en mode jouer ou réglée sur un pas tenu |
 | **fx** | active un effet tant que le doigt reste posé |
 | **mix** | mute du pad sur le pattern affiché seulement (chaque pattern a ses mutes, copiés avec « copy pN »), ou solo si « solo » est allumé. L'onde du master sur un pas s'affiche au-dessus |
-| **pat** | choisit le pattern, ou construit une chaîne si « chain » est allumé. « play chain » éteint : la chaîne est gardée mais seul le pattern choisi joue |
+| **pat** | choisit le pattern. Au-dessus des pads, la chaîne en 16 cases (voir « Chaîne ») |
 
 ## Sons mélodiques et sons batterie
 
@@ -90,6 +90,18 @@ iCloud Drive, clé USB…). Le sample complet du pad est enregistré en WAV 24 b
 stéréo, tel qu'il est stocké dans le projet (sans les effets ni les réglages du
 pad). Pour un pad kick synth, c'est le kick rendu. Pas d'export pour la basse
 synthé, qui est jouée en temps réel.
+
+## Exporter le mix
+
+Réglages > Export > « Mix · pattern N » ou « Mix · chain » : le morceau entier en
+stéréo, joué une fois depuis le début (mutes, solos, fx enregistrés et master
+comme à l'écoute), suivi de la queue des reverb et delay (coupée au silence, 8 s
+max). Tape un nom, puis choisis le format :
+- **WAV** 24 bits, sans perte ;
+- **M4A** (AAC 256 kb/s), léger, lisible partout (iPhone, Discord, WhatsApp...).
+  iOS ne sait pas encoder le MP3 sans librairie externe ; l'AAC est aussi bon à
+  débit égal.
+Puis choisis le dossier où l'enregistrer.
 
 ## Stems pour FL Studio
 
@@ -221,9 +233,42 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
   casque et pantalon large). Il danse sur le tempo du séquenceur et change de
   pas toutes les 2 mesures (groove, shuffle, mains en l'air), avec parfois un pas
   spécial (headbang, robot, saut). Au-dessus de 160 BPM, il passe au hakken, vu de profil.
+  Sous 80 BPM, il s'endort assis en tailleur, avec des z qui montent.
+- La mascotte réagit aux fx joués (tenus ou enregistrés) :
+  - **mouvements** (un seul à la fois, le dernier fx enfoncé gagne ; relâché, on
+    revient au précédent encore tenu) : loops = bégaie, stutter / repeat = glitch,
+    octave + = bondit, octave − = accroupi, reverse = moonwalk en miroir,
+    filter lp = sous l'eau (lent, bulles), filter hp = nerveux, disto = rage
+    (étincelles, l'écran tremble), scratch = DJ (platine), tape stop = s'effondre,
+    ring mod = robot (antenne), half speed = ralenti, pitch dive = plonge dans le sol ;
+  - **calques** (s'ajoutent à n'importe quel mouvement) : unison = deux clones,
+    reverb = traînée, pump = écrasé à chaque temps, bitcrush = gros pixels.
   Un tap dessus lance un pas spécial. À l'arrêt, il respire tranquillement.
 - Retour haptique au contact d'un pad, plus fort quand tu tapes vers le haut du
   pad (vélocité). Se coupe dans Réglages > Jeu.
+
+## Visualiseur
+
+- **Appui long sur la mascotte** : visualiseur plein écran. Rien d'autre que l'image
+  tant que tu ne touches pas l'écran. Un tap fait apparaître ✕ (fermer) et le choix
+  du visualiseur, qui se cachent seuls au bout de 3 s. L'écran ne se met pas en veille.
+- Quatre visages, tous dans la couleur d'accent du thème :
+  - **face** : un vrai visage en nuage de points, façon capture Kinect. Il change
+    d'humeur à chaque mesure (endormi, surpris, triste, cri, grand sourire, sourcil
+    levé, rictus, joues gonflées, moue, grimace) selon l'intensité du morceau.
+    Clap = tic d'un côté (joue + œil, rictus, clin d'œil ou sursaut), hats = sourcils,
+    basse = mâchoire et dents, kick = le regard saute, drop = yeux grands ouverts
+    qui s'allument. Yeux fermés dans l'intro et les breaks.
+  - **giant** : un visage géant couché dans l'eau, une minuscule silhouette devant.
+    Il respire avec la basse, les kicks font onduler l'eau, un œil s'ouvre au drop.
+  - **sun** : un soleil au visage endormi. Le sub gonfle le halo, les hats lancent
+    des éruptions, le clap le fait grimacer, il ouvre les yeux au drop.
+  - **ghost** : un visage pâle sous une éclipse noire, dans la brume. Chaque kick
+    laisse un flou de bougé, le clap le dédouble.
+- Ce qui fait réagir les visages : chaque pad déclenché (classé kick, snare/clap ou
+  hat d'après le début de son son) et l'analyse du son de sortie (FFT : graves,
+  mediums, aigus, attaques), donc ça marche aussi avec une boucle sur un seul pad.
+- Géométrie du visage « face » : modèle canonique MediaPipe (Google, licence Apache 2.0).
 
 ## Réglages
 
@@ -405,3 +450,17 @@ Probabilité et micro-timing, mode chanson
 éditable, export WAV et stems pour FL Studio,
 interpolation sinc (la lecture utilise pour l'instant une interpolation de
 Hermite à 4 points), mètre LUFS.
+
+## Chaîne (onglet pat)
+
+16 cases au-dessus des pads, chacune avec un pattern et un nombre de
+répétitions. Tap sur une case : elle est choisie (cadre en couleur).
+- « chain » allumé : tap sur un pattern → il va dans la case choisie (il
+  remplace celui qui y était, ou s'ajoute en fin de chaîne), puis la case
+  suivante est choisie. Chain éteint : tap sur un pattern = l'éditer, comme avant.
+- ◀ ▶ déplacent la case choisie, − ×N + règlent ses répétitions (×1 à ×16),
+  « dup » la duplique juste après, ✕ la supprime.
+- Pendant la lecture, la case qui joue est en couleur, avec la répétition en
+  cours (2/4).
+- « play chain » éteint : la chaîne est gardée mais seul le pattern choisi joue.
+  « clear » vide la chaîne.

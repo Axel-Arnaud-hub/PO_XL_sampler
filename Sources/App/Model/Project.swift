@@ -369,6 +369,7 @@ struct Project: Codable {
     var steps: [StepData] = []
     var patternLengths = [Int](repeating: 16, count: Layout.patterns)
     var chain: [Int] = []
+    var chainReps: [Int] = []           // répétitions de chaque case de la chaîne (vide ou manquant = 1)
     var chainOn = true                  // false : la chaîne est gardée mais seul le pattern choisi joue
     var arpMode = 0                     // arpège du mode jouer : 0 off, 1 up, 2 down, 3 up-down
     var arpRate: Float = 1              // durée d'une note en pas (0.5 = 1/32, 1 = 1/16, 2 = 1/8)
@@ -406,6 +407,7 @@ struct Project: Codable {
         while lengths.count < Layout.patterns { lengths.append(16) }
         patternLengths = Array(lengths.prefix(Layout.patterns))
         chain = try c.decodeIfPresent([Int].self, forKey: .chain) ?? []
+        chainReps = (try? c.decodeIfPresent([Int].self, forKey: .chainReps)) ?? []
         chainOn = try c.decodeIfPresent(Bool.self, forKey: .chainOn) ?? true
         arpMode = try c.decodeIfPresent(Int.self, forKey: .arpMode) ?? 0
         arpRate = try c.decodeIfPresent(Float.self, forKey: .arpRate) ?? 1

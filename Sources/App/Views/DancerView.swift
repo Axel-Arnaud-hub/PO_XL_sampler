@@ -4,7 +4,9 @@ import SwiftUI
 /// sur les oreilles et pantalon large. Un squelette 2D (12 os) est animé par poses clés
 /// calées sur le tempo, puis tramé sur une grille de 30 × 36 pixels à 12 images/s.
 /// Il change de pas toutes les 2 mesures, place parfois un pas spécial (headbang, robot,
-/// saut), passe au hakken au-dessus de 160 BPM et respire au repos. Un tap = pas spécial.
+/// saut), passe au hakken au-dessus de 160 BPM, s'endort sous 80 BPM et respire au repos.
+/// Il réagit aussi aux fx en cours (voir « réactions aux fx » plus bas).
+/// Un tap = pas spécial. Appui long = visualiseur plein écran.
 struct DancerView: View {
     @EnvironmentObject private var state: AppState
     @EnvironmentObject private var live: LiveState
@@ -12,13 +14,15 @@ struct DancerView: View {
     @State private var engine = DancerEngine()
 
     static let hakkenTempo: Double = 160
+    static let sleepTempo: Double = 80
 
     var body: some View {
         let accent = state.accent.color
         TimelineView(.animation(minimumInterval: 1.0 / 12)) { ctx in
             Canvas { gc, size in
                 let grid = engine.frame(at: ctx.date, step: live.currentStep,
-                                        tempo: Double(state.project.tempo), playing: state.isPlaying)
+                                        tempo: Double(state.project.tempo), playing: state.isPlaying,
+                                        fx: Int(sc_get_active_fx(state.core)))
                 let cols = DancerEngine.cols, rows = DancerEngine.rows
                 let px = min(size.width / CGFloat(cols), size.height / CGFloat(rows))
                 let ox = (size.width - px * CGFloat(cols)) / 2
@@ -38,6 +42,7 @@ struct DancerView: View {
         .frame(width: 38, height: 44)
         .contentShape(Rectangle())
         .onTapGesture { engine.force = true }
+        .onLongPressGesture(minimumDuration: 0.5) { state.showVisualizer = true }
         .accessibilityHidden(true)
     }
 }
@@ -47,7 +52,7 @@ final class DancerEngine {
     static let cols = 30, rows = 36
     private static let scale = 0.27, thick = 0.6
 
-    enum Name: CaseIterable { case groove, shuffle, rave, headbang, robot, jump, hakken, hakkenSide, idle }
+    enum Name: CaseIterable { case groove, shuffle, rave, headbang, robot, jump, hakken, hakkenSide, idle, sleep }
     enum Ease { case smooth, snap, step }
     struct Move { let beats: Double; let ease: Ease; let keys: [[Double]] }
     // ordre des valeurs d'une pose : t h n aL eL aR eR lL kL lR kR x j [s]
@@ -100,6 +105,11 @@ final class DancerEngine {
             [8, 4, 0, -40, 95, 30, 125, 58, -8, -10, 14, 0, 3, 1],
             [5, -4, 0, 0, 110, 0, 110, 6, 16, -2, 16, 0, 8, 1],
         ]),
+        // assis en tailleur, tête tombée sur l'épaule : il respire lentement
+        .sleep: Move(beats: 4, ease: .smooth, keys: [
+            [4, 30, 6, -28, -8, 26, 8, -72, 150, 72, -150, 0, 0],
+            [6, 34, 7.5, -26, -10, 24, 10, -72, 150, 72, -150, 0, 0],
+        ]),
         .idle: Move(beats: 4, ease: .smooth, keys: [
             [0, -3, 0, -12, -10, 12, 10, -6, 0, 6, 0, 0, 0],
             [0, 2, 0.6, -14, -10, 14, 10, -6, 0, 6, 0, 0, 0],
@@ -122,20 +132,36 @@ final class DancerEngine {
 
     /// Avance l'horloge interne (continue, pour que les pas restent fluides) et la recale
     /// en douceur sur le pas du séquenceur.
-    func frame(at date: Date, step: Int, tempo: Double, playing: Bool) -> [UInt8] {
+    func frame(at date: Date, step: Int, tempo: Double, playing: Bool, fx: Int = 0) -> [UInt8] {
         let dt = min(0.1, max(0, date.timeIntervalSince(lastDate ?? date)))
         lastDate = date
-        let bpm = playing ? tempo : 70
+        let asleep = tempo < DancerView.sleepTempo
+        let bpm = asleep ? 30 : (playing ? tempo : 70)
         beat += dt * bpm / 60
-        if playing, step >= 0, step != lastStep {
+        if playing, !asleep, step >= 0, step != lastStep {
             let target = Double(step % 16) / 4
             var diff = target - beat.truncatingRemainder(dividingBy: 4)
             if diff > 2 { diff -= 4 } else if diff < -2 { diff += 4 }
             beat += abs(diff) < 0.5 ? diff * 0.5 : diff
         }
         lastStep = playing ? step : -1
-        let pose = choreo(bpm: tempo, playing: playing)
-        return rasterize(solve(pose))
+        trackFx(fx)
+        let q = Int(date.timeIntervalSinceReferenceDate * 12)
+        var pose = choreo(bpm: tempo, playing: playing)
+        let reaction = order.last.flatMap { Self.reaction($0) }
+        var deco = Deco()
+        if let r = reaction { pose = react(r, start: fxStart[order.last!] ?? beat, q: q, deco: &deco) }
+        var sk = solve(pose)
+        sk.sleep = move == .sleep && reaction == nil
+        sk.robot = reaction == .robot
+        sk.zPhase = beat
+        let raster = rasterize(sk)
+        var g = raster.0
+        decorate(&g, deco, hx: raster.1, hy: raster.2, q: q)
+        layers(&g, fx: fx)
+        history.append(g)
+        if history.count > 6 { history.removeFirst() }
+        return g
     }
 
     // MARK: chorégraphie
@@ -166,7 +192,10 @@ final class DancerEngine {
 
     private func choreo(bpm: Double, playing: Bool) -> [Double] {
         var want = move
-        if !playing {
+        if bpm < DancerView.sleepTempo {
+            want = .sleep
+            force = false
+        } else if !playing {
             want = .idle
         } else if bpm >= DancerView.hakkenTempo {
             want = move == .jump && beat < nextAt ? .jump : .hakkenSide
@@ -176,8 +205,8 @@ final class DancerEngine {
             want = Self.specials[specialIndex % Self.specials.count]
             specialIndex += 1
             nextAt = (beat / 4).rounded(.up) * 4 + 4
-        } else if move == .idle || move == .hakkenSide || beat >= nextAt {
-            if move == .idle || move == .hakkenSide {
+        } else if move == .idle || move == .hakkenSide || move == .sleep || beat >= nextAt {
+            if move == .idle || move == .hakkenSide || move == .sleep {
                 want = .groove
             } else if Double.random(in: 0..<1) < 0.2 {
                 want = Self.specials.randomElement()!
@@ -209,6 +238,9 @@ final class DancerEngine {
         var footL = CGPoint.zero, footR = CGPoint.zero
         var tilt = 0.0
         var side = false
+        var sleep = false
+        var robot = false
+        var zPhase = 0.0
     }
 
     private func solve(_ P: [Double]) -> Skeleton {
@@ -251,9 +283,12 @@ final class DancerEngine {
     // MARK: trame 1-bit
 
     private static let headSprite = ["..#####..", ".#.....#.", "#.#####.#", "###.#.###", "#.#####.#", "..#####..", "...###..."]
+    private static let headSleep = ["..#####..", ".#.....#.", "#.#####.#", "##..#..##", "#.#####.#", "..#####..", "...###..."]
+    private static let zSprite = ["###", ".#.", "###"]
+    private static let headRobot = ["..#####..", ".#.....#.", "#.#####.#", "##.#.#.##", "#.#####.#", "..#####..", "...###..."]
     private static let headSide = ["..#####..", ".#.....#.", "#.##.###.", "#.##.#.##", "#.##.####", ".#.#####.", "..#####.."]
 
-    private func rasterize(_ S: Skeleton) -> [UInt8] {
+    private func rasterize(_ S: Skeleton) -> ([UInt8], Int, Int) {
         let cols = Self.cols, rows = Self.rows, sc = Self.scale
         var g = [UInt8](repeating: 0, count: cols * rows)
         let cx = Double(cols) / 2, base = Double(rows) - 1.5
@@ -292,13 +327,231 @@ final class DancerEngine {
         // tête : sprite fixe (casque + yeux), décalée selon l'inclinaison
         let hp = P(S.head)
         let hx = Int((hp.0 - 4.5 + S.tilt * 0.04).rounded()), hy = Int((hp.1 - 3.5).rounded())
-        for (yy, row) in (S.side ? Self.headSide : Self.headSprite).enumerated() {
+        let sprite = S.sleep ? Self.headSleep : (S.robot ? Self.headRobot : (S.side ? Self.headSide : Self.headSprite))
+        for (yy, row) in sprite.enumerated() {
             for (xx, ch) in row.enumerated() {
                 let X = hx + xx, Y = hy + yy
                 guard X >= 0, X < cols, Y >= 0, Y < rows else { continue }
                 g[Y * cols + X] = ch == "#" ? 1 : 0
             }
         }
-        return g
+        // sommeil : des z montent au-dessus de la tête, un nouveau toutes les 2 respirations
+        if S.sleep {
+            for k in 0..<2 {
+                let u = (S.zPhase / 4 + Double(k) * 0.5).truncatingRemainder(dividingBy: 1)
+                let zx = hx + 9 + Int((u * 4).rounded()), zy = hy - 1 - Int((u * 10).rounded())
+                for (yy, row) in Self.zSprite.enumerated() {
+                    for (xx, ch) in row.enumerated() where ch == "#" {
+                        let X = zx + xx, Y = zy + yy
+                        guard X >= 0, X < cols, Y >= 0, Y < rows else { continue }
+                        g[Y * cols + X] = 1
+                    }
+                }
+            }
+        }
+        return (g, hx, hy)
+    }
+
+    // MARK: réactions aux fx
+    // Un seul mouvement à la fois : le dernier fx de mouvement enfoncé gagne (relâché, on revient au
+    // précédent encore tenu). Unison, reverb, pump et bitcrush sont des calques qui s'ajoutent par-dessus.
+
+    enum Reaction { case loop, glitch, bounce, crouch, reverse, underwater, nervous, rage, dj, tapeStop, robot, slow, dive }
+
+    static func reaction(_ fx: Int) -> Reaction? {
+        switch fx {
+        case 0...3: return .loop
+        case 8, 9, 18: return .glitch
+        case 6: return .bounce
+        case 7: return .crouch
+        case 10: return .reverse
+        case 11: return .underwater
+        case 12: return .nervous
+        case 13: return .rage
+        case 16, 17: return .dj
+        case 19: return .tapeStop
+        case 20: return .robot
+        case 22: return .slow
+        case 23: return .dive
+        default: return nil   // 4, 5 unison · 14 reverb · 15 bitcrush · 21 pump : calques
+        }
+    }
+
+    private var order: [Int] = []        // fx de mouvement tenus, du plus ancien au plus récent
+    private var prevMask = 0
+    private var fxStart: [Int: Double] = [:]
+    private var history: [[UInt8]] = []  // dernières images (traînée de la reverb)
+
+    private func trackFx(_ mask: Int) {
+        guard mask != prevMask else { return }
+        for f in 0..<24 {
+            let on = (mask >> f) & 1 == 1, was = (prevMask >> f) & 1 == 1
+            if on && !was {
+                fxStart[f] = beat
+                if Self.reaction(f) != nil { order.removeAll { $0 == f }; order.append(f) }
+            } else if !on && was {
+                order.removeAll { $0 == f }
+            }
+        }
+        prevMask = mask
+    }
+
+    private struct Deco {
+        var dx = 0, dy = 0
+        var mirror = false
+        var tear = -1, tearDx = 0
+        var bubbles = false, sparks = false, deck = false, antenna = false
+        var deckMark = 0
+    }
+
+    private static let collapsed: [Double] = [10, 35, 7, -8, 0, 6, 0, -72, 150, 72, -150, 0, 0, 0]
+
+    private static func hash(_ n: Int) -> Double {
+        let s = sin(Double(n) * 127.1) * 43758.5453
+        return s - floor(s)
+    }
+
+    private func react(_ r: Reaction, start: Double, q: Int, deco d: inout Deco) -> [Double] {
+        let b = beat
+        var p: [Double]
+        switch r {
+        case .loop:
+            let c = floor(b)
+            p = Self.pose(.shuffle, c + (b - c).truncatingRemainder(dividingBy: 0.25))
+        case .glitch:
+            let k = Int(b * 8)
+            p = Self.pose(.groove, floor(b * 4) / 4)
+            d.dx = Int(((Self.hash(k) - 0.5) * 4).rounded())
+            if Self.hash(k + 7) > 0.5 { d.tear = 8 + Int(Self.hash(k + 3) * 18); d.tearDx = 3 }
+        case .bounce:
+            p = Self.pose(.rave, b)
+            p[12] += 14 * abs(sin(.pi * b))
+        case .crouch:
+            p = Self.pose(.groove, b)
+            p[7] -= 38; p[8] += 76; p[9] += 38; p[10] -= 76; p[1] += 6; p[2] += 4
+        case .reverse:
+            p = Self.pose(.shuffle, -b)
+            d.mirror = true
+        case .underwater:
+            p = Self.pose(.groove, b * 0.5)
+            d.bubbles = true
+        case .nervous:
+            p = Self.pose(.headbang, b * 2)
+            p[12] += 2
+            p[11] += sin(b * 25).rounded()
+        case .rage:
+            p = Self.pose(.headbang, b)
+            d.sparks = true
+            d.dx = q % 2 == 0 ? 1 : -1
+        case .dj:
+            p = Self.pose(.groove, b)
+            p[5] = 72 + 22 * sin(b * .pi * 4); p[6] = -20; p[3] = -150; p[4] = 120
+            d.deck = true
+            d.deckMark = Int((3 * sin(b * .pi * 4)).rounded())
+        case .tapeStop:
+            let u = min(1, max(0, (b - start) / 2.5))
+            p = Self.lerp(Self.pose(.groove, start + 2.5 * (1 - (1 - u) * (1 - u))), Self.collapsed, u * u)
+        case .robot:
+            p = Self.pose(.robot, b)
+            d.antenna = q % 4 < 2
+        case .slow:
+            p = Self.pose(.rave, b * 0.5)
+        case .dive:
+            let u = (b - start).truncatingRemainder(dividingBy: 2) / 2
+            p = Self.pose(.rave, b)
+            d.dy = Int((u * u * 40).rounded())
+        }
+        return p
+    }
+
+    private func decorate(_ g: inout [UInt8], _ d: Deco, hx: Int, hy: Int, q: Int) {
+        let cols = Self.cols, rows = Self.rows
+        func set(_ x: Int, _ y: Int) { if x >= 0, x < cols, y >= 0, y < rows { g[y * cols + x] = 1 } }
+        if d.bubbles {
+            for i in 0..<4 {
+                let u = (beat / 2 + Double(i) / 4).truncatingRemainder(dividingBy: 1)
+                set(6 + i * 6 + Int((sin(u * 9 + Double(i)) * 1.5).rounded()), Int((33 - u * 32).rounded()))
+            }
+        }
+        if d.sparks {
+            for i in 0..<5 {
+                let a = Self.hash(q * 5 + i) * 6.28, r = 5 + Self.hash(q * 3 + i) * 3
+                set(hx + 4 + Int((cos(a) * r).rounded()), hy + 3 + Int((sin(a) * r).rounded()))
+            }
+        }
+        if d.deck {
+            for x in 20..<30 { set(x, 26); set(x, 29) }
+            for y in 27...28 { set(20, y); set(29, y) }
+            set(24 + d.deckMark, 27); set(25 + d.deckMark, 27)
+        }
+        if d.antenna {
+            for y in 1...3 { set(hx + 4, hy - y) }
+            set(hx + 3, hy - 4); set(hx + 5, hy - 4); set(hx + 4, hy - 5)
+        }
+        if d.tear >= 0 || d.dx != 0 || d.dy != 0 || d.mirror {
+            let src = g
+            for y in 0..<rows {
+                let extra = (d.tear >= 0 && y >= d.tear && y < d.tear + 4) ? d.tearDx : 0
+                for x in 0..<cols {
+                    var sx = x - d.dx - extra
+                    if d.mirror { sx = cols - 1 - sx }
+                    let sy = y - d.dy
+                    g[y * cols + x] = (sx >= 0 && sx < cols && sy >= 0 && sy < rows) ? src[sy * cols + sx] : 0
+                }
+            }
+        }
+    }
+
+    private func layers(_ g: inout [UInt8], fx: Int) {
+        let cols = Self.cols, rows = Self.rows
+        let on = { (f: Int) in (fx >> f) & 1 == 1 }
+        let slowTrail = order.last.flatMap { Self.reaction($0) } == .slow
+        // reverb (et ralenti) : les images précédentes restent en pointillé
+        if on(14) || slowTrail {
+            let n = history.count
+            for (back, keep) in [(2, 0), (4, 1)] where n >= back {
+                let old = history[n - back]
+                for y in 0..<rows {
+                    for x in 0..<cols where old[y * cols + x] != 0 {
+                        let ok = keep == 0 ? (x + y) % 2 == 0 : (x % 2 == 0 && y % 2 == 0)
+                        if ok { g[y * cols + x] = 1 }
+                    }
+                }
+            }
+        }
+        // unison : deux doubles en damier de chaque côté
+        if on(4) || on(5) {
+            let src = g
+            for y in 0..<rows {
+                for x in 0..<cols where (x + y) % 2 == 0 {
+                    let l = x + 8, r = x - 8
+                    if (l < cols && src[y * cols + l] != 0) || (r >= 0 && src[y * cols + r] != 0) { g[y * cols + x] = 1 }
+                }
+            }
+        }
+        // pump : le corps s'écrase à chaque temps puis se redresse
+        if on(21) {
+            let p = beat - floor(beat), sq = 1 - 0.3 * exp(-p * 5)
+            let src = g, base = Double(rows - 1)
+            for y in 0..<rows {
+                let sy = Int((base - (base - Double(y)) / sq).rounded())
+                for x in 0..<cols { g[y * cols + x] = sy >= 0 && sy < rows ? src[sy * cols + x] : 0 }
+            }
+        }
+        // bitcrush : blocs de 2 × 2
+        if on(15) {
+            let src = g
+            for y in stride(from: 0, to: rows, by: 2) {
+                for x in stride(from: 0, to: cols, by: 2) {
+                    var n = 0
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] where x + dx < cols && y + dy < rows {
+                        n += Int(src[(y + dy) * cols + x + dx])
+                    }
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] where x + dx < cols && y + dy < rows {
+                        g[(y + dy) * cols + x + dx] = n >= 2 ? 1 : 0
+                    }
+                }
+            }
+        }
     }
 }

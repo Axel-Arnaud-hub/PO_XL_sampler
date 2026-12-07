@@ -215,6 +215,11 @@ struct SamplerCore {
     std::array<float, kScopeBins> scopeWorkMin{}, scopeWorkMax{};
     double scopePos = 0;
     std::atomic<uint32_t> scopeVersion{0};
+    // --- visualiseur : derniers échantillons du master (mono, sans métronome) et déclenchements classés
+    static constexpr int kVisRing = 4096;
+    std::array<std::atomic<float>, kVisRing> visRing{};
+    std::atomic<uint32_t> visWrite{0};
+    std::array<std::atomic<uint32_t>, SC_VIS_NUM_HITS> visHits{};
 
     // --- file d'événements UI -> audio (un producteur, un consommateur)
     std::array<TriggerEvent, kEventQueue> queue{};
@@ -238,6 +243,7 @@ struct SamplerCore {
     std::array<std::atomic<int>, SC_MAX_CHAIN> chain{};
     std::atomic<int> chainLen{0};
     int chainIndex = 0;
+    std::atomic<int> chainPos{0};  // copie de chainIndex lisible par l'interface
     std::array<std::atomic<int>, SC_NUM_PATTERNS> patternLength{};
     // pas : vélocité 0..255 (0 = éteint) et transposition en demi-tons
     std::vector<std::atomic<uint8_t>> stepVel;
@@ -279,6 +285,7 @@ struct SamplerCore {
     // automation des effets punch-in : effets tenus à chaque pas du pattern, enregistrés avec ● en lecture
     std::vector<std::atomic<uint32_t>> fxAuto;
     int autoMask = 0;
+    std::atomic<int> autoMaskShown{0};  // copie de autoMask lisible par l'interface
     // intensité des effets : valeur du doigt (UI), valeur enregistrée par pas (0 = aucune, sinon 1..255),
     // valeur rejouée au pas courant, valeur lissée
     std::array<std::atomic<float>, SC_NUM_FX> fxAmt{};
@@ -721,6 +728,7 @@ struct SamplerCore {
         setupLoop(v, p, mode, slice, fromSeq, *buf);
 
         v.velGain = clampf(velocity, 0.0f, 1.0f);
+        if (v.velGain > 0.0f) visHits[classifyHit(*buf, v.pos, v.inc)].fetch_add(1, std::memory_order_relaxed);
         const float gain = p.get(SC_P_GAIN) * v.velGain;
         const float pan = clampf(p.get(SC_P_PAN), -1.0f, 1.0f);
         const float angle = (pan + 1.0f) * 0.25f * dsp::kPi;  // panoramique à puissance constante
@@ -732,6 +740,33 @@ struct SamplerCore {
         v.releaseLen = std::max(64.0f, p.get(SC_P_RELEASE) * 0.001f * sr);
 
         setVoiceFilter(v, p);
+    }
+
+    // Classe d'un déclenchement pour le visualiseur : on regarde ~70 ms du son à partir du point
+    // de départ (grave -> kick, très aigu/bruité -> hat, entre les deux -> snare/clap).
+    int classifyHit(const SampleBuffer &b, double pos, double inc) const {
+        const int n = static_cast<int>(sr * 0.07);
+        const int dir = inc < 0 ? -1 : 1;
+        int i = static_cast<int>(pos);
+        const float a = 1.0f - std::exp(-2.0f * dsp::kPi * 150.0f / sr);
+        float lp = 0, prev = 0, e = 0, eLow = 0, eHigh = 0;
+        for (int k = 0; k < n && i >= 0 && i < b.frames; ++k, i += dir) {
+            const float x = 0.5f * (b.left[i] + (b.right.empty() ? b.left[i] : b.right[i]));
+            lp += a * (x - lp);
+            const float d = x - prev;
+            prev = x;
+            e += x * x;
+            eLow += lp * lp;
+            eHigh += d * d;
+        }
+        if (e < 1e-6f) return SC_VIS_OTHER;
+        const float low = eLow / e, high = eHigh / e;
+        if (low > 0.45f) return SC_VIS_KICK;
+        // énergie de la dérivée / énergie = 4 sin²(pi f / sr) pour une sinusoïde : ~0,5 vers 5,5 kHz,
+        // ~0,012 vers 800 Hz (claps, snares) ; en dessous : toms, notes, voix -> « autre »
+        if (high > 0.5f) return SC_VIS_HAT;
+        if (high > 0.012f) return SC_VIS_SNARE;
+        return SC_VIS_OTHER;
     }
 
     // Filtre LP/HP du pad (section FILTER), commun aux samples et au synthé basse.
@@ -1073,6 +1108,7 @@ struct SamplerCore {
     }
 
     void startBassVoice(int pad, float velocity, float semitones) {
+        if (velocity > 0.0f) visHits[SC_VIS_BASS].fetch_add(1, std::memory_order_relaxed);
         const PadParams &p = params[pad];
         const float semisNow = semitones + p.get(SC_P_PITCH) + globalPitch.load(std::memory_order_relaxed);
         if ((p.get(SC_P_REVERSE) > 0.5f) != fxActive(SC_FX_REVERSE) && startBassReverse(pad, velocity, semisNow)) return;
@@ -1242,7 +1278,7 @@ struct SamplerCore {
             } else if (ui && rec) {
                 slot.store(static_cast<uint32_t>(ui), std::memory_order_relaxed);
             }
-            autoMask = slot.load(std::memory_order_relaxed);
+            autoMask = slot.load(std::memory_order_relaxed); autoMaskShown.store(autoMask, std::memory_order_relaxed);
             applyOctaveFx();
             fxSubTick(s, std::min(SC_FX_SUBSTEPS - 1, static_cast<int>(stepPhase * SC_FX_SUBSTEPS)));
         }
@@ -1366,6 +1402,7 @@ struct SamplerCore {
         const int len = chainLen.load(std::memory_order_relaxed);
         if (len > 0) {
             chainIndex = (chainIndex + 1) % len;
+            chainPos.store(chainIndex, std::memory_order_relaxed);
             const int next = chain[chainIndex].load(std::memory_order_relaxed);
             if (next != currentPattern.load(std::memory_order_relaxed)) absStep = -1;
             currentPattern.store(next, std::memory_order_relaxed);
@@ -1691,6 +1728,7 @@ struct SamplerCore {
             stepPhase = 0;
             stepFired = false;
             chainIndex = 0;
+            chainPos.store(0, std::memory_order_relaxed);
             const int len = chainLen.load(std::memory_order_relaxed);
             if (len > 0) currentPattern.store(chain[0].load(std::memory_order_relaxed), std::memory_order_relaxed);
             else {
@@ -1705,6 +1743,7 @@ struct SamplerCore {
             for (auto &rt : retrig) rt.left = 0;
             retrigActive = 0;
             autoMask = 0;
+            autoMaskShown.store(0, std::memory_order_relaxed);
             for (auto &lt : late) lt.on = false;
             lateCount = 0;
             earlyDone.fill(false);
@@ -2090,6 +2129,11 @@ struct SamplerCore {
             l = dcL.process(l);
             r = dcR.process(r);
             limiter.process(l, r);
+            {
+                const uint32_t w = visWrite.load(std::memory_order_relaxed);
+                visRing[w & (kVisRing - 1)].store(0.5f * (l + r), std::memory_order_relaxed);
+                visWrite.store(w + 1, std::memory_order_release);
+            }
             l = clampf(l + click, -1.0f, 1.0f);
             r = clampf(r + click, -1.0f, 1.0f);
             blockPeak = std::max(blockPeak, std::max(std::fabs(l), std::fabs(r)));
@@ -2334,6 +2378,21 @@ void sc_set_global_pitch(SamplerCore *core, float semitones) {
     if (core && std::isfinite(semitones)) core->globalPitch.store(clampf(semitones, -24.0f, 24.0f));
 }
 
+int sc_read_vis_audio(SamplerCore *core, float *out, int n) {
+    if (!core || !out || n <= 0) return 0;
+    n = std::min(n, SamplerCore::kVisRing);
+    const uint32_t w = core->visWrite.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i)
+        out[i] = core->visRing[(w - static_cast<uint32_t>(n) + static_cast<uint32_t>(i)) & (SamplerCore::kVisRing - 1)]
+                     .load(std::memory_order_relaxed);
+    return n;
+}
+
+void sc_get_vis_hits(SamplerCore *core, unsigned int *out) {
+    if (!out) return;
+    for (int i = 0; i < SC_VIS_NUM_HITS; ++i) out[i] = core ? core->visHits[i].load(std::memory_order_relaxed) : 0;
+}
+
 unsigned int sc_read_scope(SamplerCore *core, float *minOut, float *maxOut, int bins) {
     if (!core || !minOut || !maxOut) return 0;
     bins = std::min(bins, static_cast<int>(SC_SCOPE_BINS));
@@ -2394,6 +2453,12 @@ void sc_set_chain(SamplerCore *core, const int *patterns, int count) {
         core->chain[i].store((p >= 0 && p < SC_NUM_PATTERNS) ? p : 0);
     }
     core->chainLen.store(count);
+}
+
+int sc_get_chain_index(SamplerCore *core) {
+    if (!core) return -1;
+    const int len = core->chainLen.load();
+    return len > 0 ? core->chainPos.load(std::memory_order_relaxed) % len : -1;
 }
 
 void sc_set_pattern_length(SamplerCore *core, int pattern, int steps) {
@@ -2635,6 +2700,14 @@ void sc_set_fx_auto_amount(SamplerCore *core, int pattern, int step, int fx, flo
     if (!core || pattern < 0 || pattern >= SC_NUM_PATTERNS || step < 0 || step >= SC_MAX_STEPS || fx < 0 || fx >= SC_NUM_FX) return;
     const uint8_t u = amount < 0 || !std::isfinite(amount) ? 0 : SamplerCore::encAmt(amount);
     for (int k = 0; k < SC_FX_SUBSTEPS; ++k) core->fxAutoAmt[SamplerCore::amtIndex(pattern, step, fx, k)].store(u);
+}
+
+int sc_get_active_fx(SamplerCore *core) {
+    if (!core) return 0;
+    int m = core->noFx.load(std::memory_order_relaxed) ? 0 : core->autoMaskShown.load(std::memory_order_relaxed);
+    for (int f = 0; f < SC_NUM_FX; ++f)
+        if (core->fxOn[f].load(std::memory_order_relaxed)) m |= 1 << f;
+    return m;
 }
 
 void sc_set_fx(SamplerCore *core, int fx, int on) {
@@ -3249,6 +3322,51 @@ int sc_bounce_stem(SamplerCore *core, int pad, int pattern, int useChain, float 
     }
     delete c;
     return written;
+}
+
+int sc_bounce_mix(SamplerCore *core, int pattern, int useChain, int tailFrames, float *outL, float *outR, int maxFrames) {
+    if (!core || !outL || !outR || maxFrames <= 0) return 0;
+    if (pattern < 0 || pattern >= SC_NUM_PATTERNS) pattern = core->currentPattern.load();
+    const int loopFrames = sc_stem_frames(core, pattern, useChain);
+    if (loopFrames <= 0) return 0;
+    auto *c = cloneForBounce(core);
+    if (!useChain || core->chainLen.load() <= 0) {
+        c->chainLen.store(0);
+        c->currentPattern.store(pattern);
+    } else {
+        copyAtomics(c->chain, core->chain);
+        c->chainLen.store(core->chainLen.load());
+        c->currentPattern.store(c->chain[0].load());
+    }
+    copyAtomics(c->fxAuto, core->fxAuto);
+    copyAtomics(c->fxAutoAmt, core->fxAutoAmt);
+    for (int f = 0; f < SC_NUM_FX; ++f) c->fxAmt[f].store(core->fxAmt[f].load());
+    const int total = std::min(maxFrames, loopFrames + std::max(0, tailFrames));
+    const int block = 256;
+    std::vector<float> l(block), r(block);
+    c->playing.store(1);
+    int pos = 0, lastLoud = loopFrames;
+    while (pos < total) {
+        const int n = std::min(block, total - pos);
+        if (pos >= loopFrames) c->playing.store(0);  // fin du morceau : plus de nouveaux pas, les queues continuent
+        c->render(l.data(), r.data(), n);
+        for (int i = 0; i < n; ++i) {
+            outL[pos + i] = l[i];
+            outR[pos + i] = r[i];
+            if (pos + i >= loopFrames && (std::fabs(l[i]) > 1e-4f || std::fabs(r[i]) > 1e-4f)) lastLoud = pos + i + 1;
+        }
+        pos += n;
+    }
+    delete c;
+    // coupe la queue au silence, avec un petit fondu sur les 10 derniers ms
+    const int end = std::min(pos, lastLoud + static_cast<int>(core->sr * 0.05));
+    const int fade = std::min(end - loopFrames, static_cast<int>(core->sr * 0.01));
+    for (int i = 0; i < fade; ++i) {
+        const float g = static_cast<float>(i) / fade;
+        outL[end - 1 - i] *= g;
+        outR[end - 1 - i] *= g;
+    }
+    return end;
 }
 
 // --- Bus d'effets ----------------------------------------------------------------

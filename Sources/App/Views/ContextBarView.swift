@@ -264,9 +264,6 @@ struct ContextBarView: View {
                         .termBox(Theme.lineStrong)
                 }
             }
-            if !state.project.chain.isEmpty {
-                caption("chain: " + state.project.chain.map { "p\($0 + 1)" }.joined(separator: " "))
-            }
         }
     }
 }

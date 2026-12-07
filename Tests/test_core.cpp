@@ -44,6 +44,22 @@ int main(){
   // each fx
   for(int fx=0;fx<SC_NUM_FX;fx++){ sc_set_fx(c,fx,1); peak=0; bad=false; run(150,peak,bad); sc_set_fx(c,fx,0); run(20,peak,bad);
     char m[64]; snprintf(m,64,"effet %d stable (crête %.2f)",fx,peak); CHECK(!bad && peak<=1.0 && peak>0.01,m); }
+  sc_set_fx(c,SC_FX_REVERSE,1); sc_set_fx(c,SC_FX_PUMP,1); CHECK(sc_get_active_fx(c)==((1<<SC_FX_REVERSE)|(1<<SC_FX_PUMP)),"fx actifs lus par l'interface");
+  sc_set_fx(c,SC_FX_REVERSE,0); sc_set_fx(c,SC_FX_PUMP,0); CHECK(sc_get_active_fx(c)==0,"fx relâchés");
+  // visualiseur : classement des déclenchements et lecture du master
+  { auto*v=sc_create(48000); int m=12000; std::vector<float> k(m),sn(m),hh(m); float lp=0;
+    for(int i=0;i<m;i++){ double t=i/48000.0; k[i]=0.9*sin(2*M_PI*(55+80*exp(-t*40))*t)*exp(-t*6);
+      float w=u(rng); hh[i]=0.6f*w*exp(-t*30); lp+=0.25f*(w-lp); sn[i]=0.8f*(lp+0.6f*(float)sin(2*M_PI*190*t))*exp(-t*12); }
+    sc_load_sample(v,1,k.data(),k.data(),m); sc_load_sample(v,2,sn.data(),sn.data(),m); sc_load_sample(v,3,hh.data(),hh.data(),m);
+    sc_set_pad_sample(v,0,1); sc_set_pad_sample(v,1,2); sc_set_pad_sample(v,2,3);
+    std::vector<float> a(256),b(256); unsigned int h0[SC_VIS_NUM_HITS],h1[SC_VIS_NUM_HITS];
+    auto hitClass=[&](int pad){ sc_get_vis_hits(v,h0); sc_trigger(v,pad,1,0,-1); sc_render(v,a.data(),b.data(),256); sc_get_vis_hits(v,h1);
+      int cl=-1; for(int i=0;i<SC_VIS_NUM_HITS;i++) if(h1[i]!=h0[i]) cl=i; return cl; };
+    CHECK(hitClass(0)==SC_VIS_KICK,"visu : kick reconnu"); CHECK(hitClass(1)==SC_VIS_SNARE,"visu : snare reconnue"); CHECK(hitClass(2)==SC_VIS_HAT,"visu : hat reconnu");
+    std::vector<float> buf(4096); for(int i=0;i<20;i++) sc_render(v,a.data(),b.data(),256);
+    int got=sc_read_vis_audio(v,buf.data(),5000); float mx=0; for(int i=0;i<got;i++) mx=std::max(mx,std::fabs(buf[i]));
+    CHECK(got==4096 && mx>0.01f && std::isfinite(mx),"visu : son du master lisible");
+    sc_destroy(v); }
   // pattern switch & chain
   sc_set_step(c,1,0,0,1,0); sc_set_pattern(c,1); 
   bool switched=false; for(int b=0;b<400;b++){ sc_render(c,ol.data(),orr.data(),256); if(sc_get_pattern(c)==1) switched=true; }
@@ -51,6 +67,10 @@ int main(){
   int ch[2]={0,1}; sc_set_chain(c,ch,2); int seen0=0,seen1=0;
   for(int b=0;b<1000;b++){ sc_render(c,ol.data(),orr.data(),256); if(sc_get_pattern(c)==0) seen0++; else seen1++; }
   CHECK(seen0>0&&seen1>0,"chaîne de patterns");
+  { int ch3[3]={0,0,1}; sc_set_chain(c,ch3,3); int maxIdx=-1, seenIdx[3]={0,0,0};
+    for(int b=0;b<3000;b++){ sc_render(c,ol.data(),orr.data(),256); int i=sc_get_chain_index(c); if(i>=0&&i<3) seenIdx[i]=1; maxIdx=std::max(maxIdx,i); }
+    CHECK(seenIdx[0]&&seenIdx[1]&&seenIdx[2]&&maxIdx==2,"chaîne avec répétition : les 3 positions passent");
+    std::vector<int> big(300,1); sc_set_chain(c,big.data(),300); CHECK(sc_get_chain_index(c)>=0,"chaîne longue (256 max) acceptée"); }
   // mute
   sc_set_chain(c,nullptr,0); sc_set_mute(c,0,1); sc_set_mute(c,7,1); run(50,peak,bad); peak=0; run(200,peak,bad);
   CHECK(peak<0.05,"mute coupe la piste (reste : reverb)");
@@ -329,6 +349,13 @@ int main(){
       float p1=0,p2=0; for(int i=0;i<600;i++){ p1=std::max(p1,fabsf(cL[12000+i])); p2=std::max(p2,fabsf(cL[96000+i])); }
       snprintf(m,128,"stem chaîne : %d frames (attendu 192000), pattern 1 %.2f, pattern 2 %.2f",nc,p1,p2);
       CHECK(fc==192000 && nc==fc && p1>0.05f && p2>0.05f && sc_pad_has_steps(b,6,0,1),m);
+      { std::vector<float> mL(fc+96000),mR(fc+96000);
+        int nm=sc_bounce_mix(b,0,1,96000,mL.data(),mR.data(),(int)mL.size());
+        float a1=0,a2=0,a5=0; for(int i=0;i<600;i++){ a1=std::max(a1,fabsf(mL[12000+i])); a2=std::max(a2,fabsf(mL[96000+i])); }
+        sc_bounce_stem(b,5,0,1,cL.data(),cR.data(),fc); for(int i=0;i<fc;i++) a5=std::max(a5,fabsf(cL[i]));
+        float firstSix=0; for(int i=0;i<200;i++) firstSix=std::max(firstSix,fabsf(mL[i]));
+        snprintf(m,128,"mix chaîne : %d frames (%d + queue ≤ 96000), pas 3 p1 %.2f, pas 1 p2 %.2f",nm,fc,a1,a2);
+        CHECK(nm>=fc && nm<=fc+96000 && a1>0.05f && a2>0.05f,m); }
       sc_set_chain(b,nullptr,0); }
     // mute par pattern : le pad 6 muté sur le pattern 1 seulement
     { sc_set_step(b,1,6,2,1,0); sc_set_pattern_length(b,1,16);

@@ -467,10 +467,8 @@ struct PadGridContainer: View {
                                bright: cfg.hasContent, poly: cfg.hasContent ? cfg.poly : 1,
                                voices: live.voiceCounts[index])
         case .patterns:
-            let order = state.project.chain.enumerated().filter { $0.element == index }.map { "\($0.offset + 1)" }
             let playing = state.isPlaying && live.playingPattern == index
             return PadCellInfo(label: "p\(index + 1)",
-                               sub: order.isEmpty ? "" : "#" + order.joined(separator: " "),
                                fill: playing ? .soft : .filled,
                                border: state.pattern == index ? .accent : .normal,
                                bright: true)

@@ -145,6 +145,22 @@ enum SampleIO {
         try file.write(from: buffer)
     }
 
+    /// Écrit en M4A (AAC 256 kb/s) : léger, lisible partout. iOS n'encode pas le MP3 sans librairie externe.
+    static func writeM4a(_ data: AudioData, to url: URL) throws {
+        guard let buffer = data.makeBuffer() else { throw SampleError.empty }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: data.sampleRate,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 256_000,
+            AVEncoderAudioQualityKey: AVAudioQuality.max.rawValue,
+        ]
+        try? FileManager.default.removeItem(at: url)
+        let file = try AVAudioFile(forWriting: url, settings: settings,
+                                   commonFormat: .pcmFormatFloat32, interleaved: false)
+        try file.write(from: buffer)
+    }
+
     /// Crêtes pour dessiner la forme d'onde.
     static func peaks(_ data: AudioData, bins: Int = 600) -> [Float] {
         guard data.frames > 0, bins > 0 else { return [] }

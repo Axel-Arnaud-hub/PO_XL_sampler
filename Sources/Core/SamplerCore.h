@@ -21,7 +21,7 @@ enum {
     SC_FX_SUBSTEPS = 8,   // intensités des effets enregistrées 8 fois par pas
     SC_MAX_SAMPLES = 256,
     SC_NUM_FX = 24,
-    SC_MAX_CHAIN = 16,
+    SC_MAX_CHAIN = 256,  // 16 cases × 16 répétitions, dépliées
     SC_MAX_SLICES = 16,
     SC_SCOPE_BINS = 128
 };
@@ -203,6 +203,7 @@ int sc_get_step(SamplerCore *core);       // pas courant, -1 à l'arrêt
 int sc_get_pattern(SamplerCore *core);    // pattern en cours de lecture
 void sc_set_pattern(SamplerCore *core, int pattern);  // appliqué à la fin du pattern
 void sc_set_chain(SamplerCore *core, const int *patterns, int count);  // count = 0 : pas de chaîne
+int sc_get_chain_index(SamplerCore *core);  // position dans la chaîne en cours de lecture (-1 sans chaîne)
 void sc_set_pattern_length(SamplerCore *core, int pattern, int steps);
 int sc_get_pattern_length(SamplerCore *core, int pattern);
 // velocity 0 = pas éteint. semitones = transposition de la note du pas.
@@ -240,6 +241,7 @@ void sc_stop_all(SamplerCore *core);
 // Automation des effets punch-in : masque des effets (bit = SC_FX_*) par pas du pattern.
 // Avec l'enregistrement armé et la lecture en cours, les effets tenus s'écrivent sur les pas.
 void sc_clear_fx_automation(SamplerCore *core, int pattern);
+int sc_get_active_fx(SamplerCore *core);  // effets qui agissent maintenant (tenus ou enregistrés), bit = SC_FX_*
 int sc_get_fx_automation(SamplerCore *core, int pattern, int step);
 void sc_set_fx_automation(SamplerCore *core, int pattern, int step, int mask);
 void sc_set_fx(SamplerCore *core, int fx, int on);
@@ -265,6 +267,14 @@ unsigned int sc_active_pads(SamplerCore *core, int bank);
 // Forme d'onde du master sur la durée d'un pas (SC_SCOPE_BINS points min/max).
 // Renvoie un numéro de version qui change à chaque nouvelle fenêtre.
 unsigned int sc_read_scope(SamplerCore *core, float *minOut, float *maxOut, int bins);
+
+// --- Visualiseur (thread UI) ---------------------------------------------
+// Classes de déclenchement : chaque voix lancée est classée d'après son début de son.
+enum { SC_VIS_KICK = 0, SC_VIS_SNARE, SC_VIS_HAT, SC_VIS_BASS, SC_VIS_OTHER, SC_VIS_NUM_HITS };
+// Copie les n derniers échantillons du master (mono, n <= 4096). Renvoie n.
+int sc_read_vis_audio(SamplerCore *core, float *out, int n);
+// Compteurs de déclenchements par classe (SC_VIS_NUM_HITS valeurs, ne font qu'augmenter).
+void sc_get_vis_hits(SamplerCore *core, unsigned int *out);
 
 // --- Synthé de kick (thread UI) -----------------------------------------
 enum {
@@ -351,6 +361,9 @@ int sc_bounce(SamplerCore *core, int pad, int source, int pattern, float *outL, 
 int sc_stem_frames(SamplerCore *core, int pattern, int useChain);
 int sc_pad_has_steps(SamplerCore *core, int pad, int pattern, int useChain);
 int sc_bounce_stem(SamplerCore *core, int pad, int pattern, int useChain, float *outL, float *outR, int maxFrames);
+// Mix stéréo complet (pattern ou chaîne joué une fois depuis le début, mutes et solos comme à l'écoute,
+// fx enregistrés, master), suivi de la queue des reverb / delay (au plus tailFrames, coupée au silence).
+int sc_bounce_mix(SamplerCore *core, int pattern, int useChain, int tailFrames, float *outL, float *outR, int maxFrames);
 
 // --- Analyse (thread UI) --------------------------------------------------
 // Détecte les attaques d'un signal mono. Écrit les positions (en frames)

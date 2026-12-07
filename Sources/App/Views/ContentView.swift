@@ -13,7 +13,8 @@ struct ContentView: View {
             TopBarView(showSettings: $showSettings)
             ModeTabs()
             ContextBarView()
-                .frame(height: 92, alignment: .top)
+                .frame(height: state.mode == .patterns ? 32 : 92, alignment: .top)
+            if state.mode == .patterns { ChainSlotsView() }
             Spacer(minLength: 0)
             if state.mode == .steps && state.rollView {
                 PianoRollView()

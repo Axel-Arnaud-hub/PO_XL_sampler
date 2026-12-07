@@ -20,10 +20,16 @@ struct RootView: View {
     @EnvironmentObject private var state: AppState
 
     var body: some View {
-        if state.showHome {
-            HomeView()
-        } else {
-            ContentView()
+        Group {
+            if state.showHome {
+                HomeView()
+            } else {
+                ContentView()
+            }
+        }
+        .fullScreenCover(isPresented: $state.showVisualizer) {
+            VisualizerView()
+                .environmentObject(state)
         }
     }
 }

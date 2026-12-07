@@ -60,6 +60,8 @@ final class LiveState: ObservableObject {
     @Published var voiceCounts = [Int](repeating: 0, count: 16)  // voix qui sonnent, par pad de la banque
     @Published var peak: Float = 0
     @Published var stepsTick = 0
+    @Published var chainSlot = -1   // case de la chaîne en lecture
+    @Published var chainRep = 0     // répétition en cours dans cette case
     @Published var scopeMin = [Float](repeating: 0, count: 128)
     @Published var scopeMax = [Float](repeating: 0, count: 128)
 }
@@ -73,6 +75,7 @@ final class AppState: ObservableObject {
     @Published var project = Project()
     @Published private(set) var projectID: String?   // dossier du projet ouvert
     @Published var showHome = true                     // écran d'accueil au lancement
+    @Published var showVisualizer = false              // visualiseur plein écran (appui long sur la mascotte)
     @Published var editingStep: StepRef?               // appui long sur un pas
     @Published var noFxHeld = false
     @Published var bank = 0
@@ -187,6 +190,9 @@ final class AppState: ObservableObject {
         if ts != live.trackStep { live.trackStep = ts }
         let pat = Int(sc_get_pattern(core))
         if pat != live.playingPattern { live.playingPattern = pat }
+        let (slot, rep) = chainSlotAt(Int(sc_get_chain_index(core)))
+        if slot != live.chainSlot { live.chainSlot = slot }
+        if rep != live.chainRep { live.chainRep = rep }
         let mask = UInt32(sc_active_pads(core, Int32(bank)))
         if mask != live.activeMask { live.activeMask = mask }
         voiceBuf.withUnsafeMutableBufferPointer { sc_pad_voice_counts(core, Int32(bank), $0.baseAddress) }
@@ -296,8 +302,7 @@ final class AppState: ObservableObject {
             markDirty()
         case .patterns:
             if chainMode {
-                if project.chain.count < 16 { project.chain.append(index) }
-                applyChain()
+                chainAssign(index)
             } else {
                 pattern = index
                 sc_set_pattern(core, Int32(index))
@@ -738,9 +743,106 @@ final class AppState: ObservableObject {
         markDirty()
     }
 
+    // MARK: - Chaîne : 16 cases, chacune un pattern répété ×1 à ×16
+
+    static let chainSlots = 16
+    @Published var chainSel = 0   // case choisie
+
+    func chainReps(_ i: Int) -> Int {
+        i < project.chainReps.count ? max(1, project.chainReps[i]) : 1
+    }
+
+    /// Recale chainReps sur chain (même longueur).
+    private func normalizeChain() {
+        var reps = project.chainReps
+        while reps.count < project.chain.count { reps.append(1) }
+        project.chainReps = Array(reps.prefix(project.chain.count)).map { max(1, min(16, $0)) }
+    }
+
     func applyChain() {
-        let chain = project.chainOn ? project.chain.map { Int32($0) } : []
-        chain.withUnsafeBufferPointer { sc_set_chain(core, $0.baseAddress, Int32($0.count)) }
+        normalizeChain()
+        var flat: [Int32] = []
+        if project.chainOn {
+            for (i, p) in project.chain.enumerated() {
+                flat += Array(repeating: Int32(p), count: chainReps(i))
+            }
+        }
+        flat.withUnsafeBufferPointer { sc_set_chain(core, $0.baseAddress, Int32($0.count)) }
+    }
+
+    /// Position dépliée du moteur → (case, répétition).
+    func chainSlotAt(_ flat: Int) -> (Int, Int) {
+        guard flat >= 0, isPlaying, project.chainOn else { return (-1, 0) }
+        var t = flat
+        for i in project.chain.indices {
+            let r = chainReps(i)
+            if t < r { return (i, t) }
+            t -= r
+        }
+        return (-1, 0)
+    }
+
+    /// Tap sur un pattern en mode chain : il va dans la case choisie (remplace ou ajoute), puis case suivante.
+    func chainAssign(_ pat: Int) {
+        normalizeChain()
+        let i = min(chainSel, project.chain.count)
+        guard i < Self.chainSlots else { return }
+        if i < project.chain.count {
+            project.chain[i] = pat
+        } else {
+            project.chain.append(pat)
+            project.chainReps.append(1)
+        }
+        chainSel = min(Self.chainSlots - 1, i + 1)
+        pattern = pat
+        stepsVersion &+= 1
+        applyChain()
+        markDirty()
+    }
+
+    func chainSelect(_ i: Int) {
+        chainSel = min(i, project.chain.count, Self.chainSlots - 1)
+    }
+
+    func chainRepeat(_ d: Int) {
+        normalizeChain()
+        guard chainSel < project.chain.count else { return }
+        project.chainReps[chainSel] = max(1, min(16, project.chainReps[chainSel] + d))
+        applyChain()
+        markDirty()
+    }
+
+    func chainMove(_ d: Int) {
+        normalizeChain()
+        let i = chainSel, j = chainSel + d
+        guard i < project.chain.count, j >= 0, j < project.chain.count else { return }
+        project.chain.swapAt(i, j)
+        project.chainReps.swapAt(i, j)
+        chainSel = j
+        applyChain()
+        markDirty()
+    }
+
+    func chainDuplicate() {
+        normalizeChain()
+        let i = chainSel
+        guard i < project.chain.count, project.chain.count < Self.chainSlots else { return }
+        project.chain.insert(project.chain[i], at: i + 1)
+        project.chainReps.insert(project.chainReps[i], at: i + 1)
+        chainSel = i + 1
+        applyChain()
+        markDirty()
+    }
+
+    func chainDelete() {
+        normalizeChain()
+        let i = chainSel
+        guard i < project.chain.count else { return }
+        project.chain.remove(at: i)
+        project.chainReps.remove(at: i)
+        chainSel = min(i, project.chain.count)
+        applyChain()
+        markDirty()
     }
 
     /// Joue la chaîne ou seulement le pattern choisi (la chaîne reste en mémoire).
@@ -770,6 +872,8 @@ final class AppState: ObservableObject {
 
     func clearChain() {
         project.chain = []
+        project.chainReps = []
+        chainSel = 0
         applyChain()
         markDirty()
     }
@@ -1465,6 +1569,44 @@ final class AppState: ObservableObject {
     /// Stems pour FL Studio : un WAV 24 bits par pad qui a des pas, tous de la même longueur
     /// (le pattern affiché, ou toute la chaîne), avec les fx punch-in enregistrés.
     /// Rendu hors temps réel en arrière-plan ; `done` reçoit les fichiers (vide si rien à exporter).
+    /// Mix stéréo complet du pattern ou de la chaîne (une fois, avec la queue des effets), en WAV ou M4A.
+    func exportMix(chain: Bool, name: String, m4a: Bool, done: @escaping ([URL]) -> Void) {
+        let core = self.core
+        let sr = audio.sampleRate
+        let pat = Int32(pattern)
+        let useChain: Int32 = chain && project.chainOn && !project.chain.isEmpty ? 1 : 0
+        let file = Self.fileSafe(name, fallback: "mix") + " \(Int(project.tempo.rounded()))bpm." + (m4a ? "m4a" : "wav")
+        exporting = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let tail = Int(sr * 8)
+            let frames = Int(sc_stem_frames(core, pat, useChain)) + tail
+            var urls: [URL] = []
+            if frames > tail {
+                var l = [Float](repeating: 0, count: frames)
+                var r = [Float](repeating: 0, count: frames)
+                let n = Int(sc_bounce_mix(core, pat, useChain, Int32(tail), &l, &r, Int32(frames)))
+                if n > 0 {
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Mix", isDirectory: true)
+                    try? FileManager.default.removeItem(at: dir)
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let url = dir.appendingPathComponent(file)
+                    let data = AudioData(left: Array(l.prefix(n)), right: Array(r.prefix(n)), sampleRate: sr)
+                    do {
+                        if m4a { try SampleIO.writeM4a(data, to: url) } else { try SampleIO.writeWav(data, to: url) }
+                        urls.append(url)
+                    } catch {
+                        Log.write("Mix impossible : \(error.localizedDescription)")
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self?.exporting = false
+                if urls.isEmpty { self?.message = "export failed" }
+                done(urls)
+            }
+        }
+    }
+
     func exportStems(chain: Bool, name: String, done: @escaping ([URL]) -> Void) {
         let core = self.core
         let sr = audio.sampleRate

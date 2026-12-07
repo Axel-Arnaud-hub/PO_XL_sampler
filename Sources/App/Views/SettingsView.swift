@@ -10,6 +10,8 @@ struct SettingsView: View {
     @State private var askStems = false
     @State private var stemsChain = false
     @State private var stemsName = ""
+    @State private var askMix = false
+    @State private var mixChain = false
     @State private var stemFiles: StemFiles?
 
     struct StemFiles: Identifiable {
@@ -149,6 +151,12 @@ struct SettingsView: View {
                 }
 
                 Section("Export") {
+                    Button("Mix · pattern \(state.pattern + 1)") { startMix(chain: false) }
+                        .disabled(state.exporting)
+                    if !state.project.chain.isEmpty && state.project.chainOn {
+                        Button("Mix · chain") { startMix(chain: true) }
+                            .disabled(state.exporting)
+                    }
                     Button("Stems · pattern \(state.pattern + 1)") { startStems(chain: false) }
                         .disabled(state.exporting)
                     if !state.project.chain.isEmpty && state.project.chainOn {
@@ -186,6 +194,14 @@ struct SettingsView: View {
                     }
                 }
             }
+            .alert("Mix", isPresented: $askMix) {
+                TextField("name", text: $stemsName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Cancel", role: .cancel) {}
+                Button("WAV") { exportMix(m4a: false) }
+                Button("M4A") { exportMix(m4a: true) }
+            }
             .sheet(item: $stemFiles) { files in
                 ExportPicker(urls: files.urls).ignoresSafeArea()
             }
@@ -198,6 +214,18 @@ struct SettingsView: View {
                     confirmSaved("copy: " + state.project.name)
                 }
             }
+        }
+    }
+
+    private func startMix(chain: Bool) {
+        mixChain = chain
+        stemsName = state.project.name
+        askMix = true
+    }
+
+    private func exportMix(m4a: Bool) {
+        state.exportMix(chain: mixChain, name: stemsName, m4a: m4a) { urls in
+            if !urls.isEmpty { stemFiles = StemFiles(urls: urls) }
         }
     }
 
