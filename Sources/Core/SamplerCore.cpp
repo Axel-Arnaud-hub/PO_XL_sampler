@@ -112,6 +112,7 @@ struct Voice {
 };
 
 constexpr int kMaxBlock = 1024;
+constexpr double kFxPreRelease = 0.006;  // fx relâchés 6 ms avant le pas où ils s'arrêtent
 constexpr int kMaxBlockSteps = 16;
 
 // État des effets d'insert d'un pad.
@@ -435,6 +436,12 @@ struct SamplerCore {
     dsp::PitchShifter shiftA, shiftB, shiftC, shiftDive;
     float diveMix = 0, diveSemis = 0;
     float lpMix = 0, hpMix = 0, distMix = 0, crushMix = 0, throwMix = 0;
+    // fx qui s'arrêtent : relâchés quelques ms AVANT le pas suivant (masque par échantillon du bloc),
+    // pour que le premier coup après les fx sorte entier (sinon il est « aspiré »)
+    uint32_t fxOffAt[kMaxBlock] = {};
+    // garde de volume : sous fx, le son ne dépasse jamais le niveau du pattern sans fx
+    float guardDry = 0, guardWet = 0, guardRef = 0, guardG = 1, guardDryL = 0, guardWetL = 0;
+    float guardEnvK = 0, guardAttK = 0, guardRelK = 0, guardRefK = 0, guardLongK = 0;
     dsp::SVF fxLpL, fxLpR, fxHpL, fxHpR;
     dsp::TanhADAA distL, distR;
     dsp::DCBlock dcL, dcR, dcDistL, dcDistR;
@@ -544,6 +551,11 @@ struct SamplerCore {
         reverb.init(sr);
         clipper.init();
         smooth = 1.0f / (0.005f * sr);
+        guardEnvK = 1.0f - std::exp(-1.0f / (0.15f * static_cast<float>(sr)));
+        guardAttK = 1.0f - std::exp(-1.0f / (0.01f * static_cast<float>(sr)));
+        guardRelK = 1.0f - std::exp(-1.0f / (0.12f * static_cast<float>(sr)));
+        guardRefK = 1.0f - std::exp(-1.0f / (1.5f * static_cast<float>(sr)));
+        guardLongK = 1.0f - std::exp(-1.0f / (0.8f * static_cast<float>(sr)));
         amtSmooth = 1.0f / (0.02f * sr);
     }
 
@@ -1877,6 +1889,14 @@ struct SamplerCore {
                 wantBuf = f;
                 break;
             }
+        uint32_t blockFx = 0;   // fx actifs au début du bloc (ceux dont les cibles valent 1 ci-dessous)
+        for (int f = 0; f < SC_NUM_FX; ++f)
+            if (fxActive(f)) blockFx |= 1u << f;
+        uint32_t heldFx = 0;
+        for (int f = 0; f < SC_NUM_FX; ++f)
+            if (fxOn[f].load(std::memory_order_relaxed)) heldFx |= 1u << f;
+        const bool noFxNow = noFx.load(std::memory_order_relaxed) != 0;
+        const bool voiceFx = fxActive(SC_FX_OCTAVE_UP) || fxActive(SC_FX_OCTAVE_DOWN) || fxActive(SC_FX_REVERSE);
         const int pitchList[] = {SC_FX_UNISON, SC_FX_UNISON_LOW};
         applyOctaveFx();
         for (int f : pitchList)
@@ -1886,20 +1906,20 @@ struct SamplerCore {
             }
         if (wantBuf >= 0 && wantBuf != bufFx) engageBufferFx(wantBuf, sps);
         if (wantPitch >= 0 && wantPitch != pitchFx) configurePitchFx(wantPitch);
-        const float lpT = fxActive(SC_FX_LOWPASS) ? 1.0f : 0.0f;
-        const float hpT = fxActive(SC_FX_HIGHPASS) ? 1.0f : 0.0f;
-        const float distT = fxActive(SC_FX_DISTORTION) ? 1.0f : 0.0f;
-        const float crushT = fxActive(SC_FX_BITCRUSH) ? 1.0f : 0.0f;
-        const float throwT = fxActive(SC_FX_REVERB_THROW) ? 1.0f : 0.0f;
-        const float bufT = wantBuf >= 0 ? 1.0f : 0.0f;
-        const float pitchT = wantPitch >= 0 ? 1.0f : 0.0f;
-        const float tsT = fxActive(SC_FX_TAPE_STOP) ? 1.0f : 0.0f;
-        const float hsT = fxActive(SC_FX_HALF_SPEED) ? 1.0f : 0.0f;
-        const float rmT = fxActive(SC_FX_RING_MOD) ? 1.0f : 0.0f;
-        const float pumpT = fxActive(SC_FX_PUMP) ? 1.0f : 0.0f;
+        const float lpTB = fxActive(SC_FX_LOWPASS) ? 1.0f : 0.0f;
+        const float hpTB = fxActive(SC_FX_HIGHPASS) ? 1.0f : 0.0f;
+        const float distTB = fxActive(SC_FX_DISTORTION) ? 1.0f : 0.0f;
+        const float crushTB = fxActive(SC_FX_BITCRUSH) ? 1.0f : 0.0f;
+        const float throwTB = fxActive(SC_FX_REVERB_THROW) ? 1.0f : 0.0f;
+        const float bufTB = wantBuf >= 0 ? 1.0f : 0.0f;
+        const float pitchTB = wantPitch >= 0 ? 1.0f : 0.0f;
+        const float tsTB = fxActive(SC_FX_TAPE_STOP) ? 1.0f : 0.0f;
+        const float hsTB = fxActive(SC_FX_HALF_SPEED) ? 1.0f : 0.0f;
+        const float rmTB = fxActive(SC_FX_RING_MOD) ? 1.0f : 0.0f;
+        const float pumpTB = fxActive(SC_FX_PUMP) ? 1.0f : 0.0f;
         // pitch dive : descend de 0 à la profondeur choisie en 8 pas, puis y reste ; repart de 0 au relâché
-        const bool diveOn = fxActive(SC_FX_PITCH_DIVE);
-        if (diveOn) {
+        const bool diveOnB = fxActive(SC_FX_PITCH_DIVE);
+        if (diveOnB) {
             const float depth = 1.0f + 23.0f * clampf(amountTarget(SC_FX_PITCH_DIVE), 0.0f, 1.0f);
             diveSemis = std::max(-depth, diveSemis - static_cast<float>(depth * frames / (sps * 8.0)));
         } else if (diveMix <= 0) {
@@ -1964,6 +1984,23 @@ struct SamplerCore {
                         if (absStep < 0) absStep = 0;
                     }
                 }
+                // fx en cours à cet échantillon ; ceux qui s'arrêtent au pas suivant sont relâchés juste avant
+                uint32_t now = heldFx | (noFxNow ? 0u : autoMask);
+                if (!noFxNow && autoMask) {
+                    const int cp = currentPattern.load(std::memory_order_relaxed);
+                    const int clen = std::max(1, std::min(static_cast<int>(SC_MAX_STEPS), patternLength[cp].load(std::memory_order_relaxed)));
+                    const double at = stepFired ? 1.0 + (((step + 1) & 1) ? sw : 0.0) : ((step & 1) ? sw : 0.0);
+                    const double left = (at - stepPhase) * sps;
+                    if (left > 0 && left <= kFxPreRelease * sr) {
+                        int np = cp, na = std::max(0, absStep);
+                        if (stepFired) nextTarget(clen, np, na);
+                        const uint32_t nextMask = fxAuto[np * SC_MAX_STEPS + na % fxLen(np)].load(std::memory_order_relaxed);
+                        now = heldFx | (autoMask & nextMask);
+                    }
+                }
+                fxOffAt[n] = blockFx & ~now;
+            } else {
+                fxOffAt[n] = 0;
             }
 
             // --- retriggers en cours (pas répétés 2 à 8 fois)
@@ -2022,6 +2059,27 @@ struct SamplerCore {
         for (int n = 0; n < frames; ++n) {
             float l = mixL[n], r = mixR[n];
             const float click = clickBuf[n];
+            // cibles de cet échantillon : celles du bloc, moins les fx déjà relâchés (pas suivant ou fin d'automation)
+            const uint32_t off = fxOffAt[n];
+            const auto gate = [off](int f, float t) { return ((off >> f) & 1u) ? 0.0f : t; };
+            const float throwT = gate(SC_FX_REVERB_THROW, throwTB);
+            const float bufT = wantBuf >= 0 ? gate(wantBuf, bufTB) : bufTB;
+            const float pitchT = wantPitch >= 0 ? gate(wantPitch, pitchTB) : pitchTB;
+            const float lpT = gate(SC_FX_LOWPASS, lpTB), hpT = gate(SC_FX_HIGHPASS, hpTB);
+            const float distT = gate(SC_FX_DISTORTION, distTB), crushT = gate(SC_FX_BITCRUSH, crushTB);
+            const float tsT = gate(SC_FX_TAPE_STOP, tsTB), hsT = gate(SC_FX_HALF_SPEED, hsTB);
+            const float rmT = gate(SC_FX_RING_MOD, rmTB), pumpT = gate(SC_FX_PUMP, pumpTB);
+            const bool diveOn = diveOnB && !((off >> SC_FX_PITCH_DIVE) & 1u);
+            // niveau sans fx (avant les effets du master), lissé ~150 ms
+            const float kEnv = guardEnvK;
+            guardDry += (0.5f * (l * l + r * r) - guardDry) * kEnv;
+            // niveau de référence : énergie du mix sans fx, montée immédiate, retombée lente (1,5 s) pour que
+            // les fx qui rejouent le passé (repeat, loop, stutter…) gardent le niveau du pattern ;
+            // octave / reverse jouent sur les voix : on garde le niveau d'avant
+            if (!voiceFx) {
+                guardDryL += (0.5f * (l * l + r * r) - guardDryL) * guardLongK;
+                guardRef = guardDry > guardRef ? guardDry : guardRef + (guardDry - guardRef) * guardRefK;
+            }
 
             // --- reverb (envois des pads + "throw" du master)
             throwMix = approach(throwMix, throwT, smooth);
@@ -2217,6 +2275,23 @@ struct SamplerCore {
                 }
                 l = l + (crushHoldL - l) * crushMix;
                 r = r + (crushHoldR - r) * crushMix;
+            }
+
+            // --- garde de volume : sous fx, jamais plus fort que le pattern sans fx
+            {
+                guardWet += (0.5f * (l * l + r * r) - guardWet) * kEnv;
+                const float amt = std::max({throwMix, bufMix, tsMix, hsMix, rmMix, pumpMix, diveMix, pitchMix, lpMix, hpMix,
+                                            distMix, crushMix, voiceFx ? 1.0f : 0.0f});
+                guardWetL += (0.5f * (l * l + r * r) - guardWetL) * guardLongK;
+                // court terme (150 ms) contre le niveau tenu du mix sec, et long terme (0,8 s) contre sa moyenne
+                float want = guardWet > guardRef && guardWet > 1e-9f ? std::sqrt(guardRef / guardWet) : 1.0f;
+                // (sauf fx qui rejouent un bout du master : même niveau, juste plus souvent)
+                if (bufMix < 0.5f && guardWetL > guardDryL && guardWetL > 1e-9f) want = std::min(want, std::sqrt(guardDryL / guardWetL));
+                want = std::max(0.25f, want);
+                guardG += (want - guardG) * (want < guardG ? guardAttK : guardRelK);
+                const float g = 1.0f + (std::min(1.0f, guardG) - 1.0f) * std::min(1.0f, amt);
+                l *= g;
+                r *= g;
             }
 
             // --- master : anti-DC, clipper, métronome

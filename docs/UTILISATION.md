@@ -207,6 +207,7 @@ Les réglages (volume, pan, filtre, hauteur, vitesse du stretch) s'appliquent to
 - Tap sur un pas : allumé / éteint. **Appui long** : réglages du pas (note ou
   chop, vélocité, début et fin du sample propres au pas, retrig ×2 à ×8).
   Vélocité à 0 % : le pas reste allumé mais ne joue rien (synthé basse compris), il coupe le son d'un pad mono.
+  Changer de pad ramène la grille sur une page qui existe pour sa séquence (un pad de 16 pas après un pad de 64 n'affiche plus une page vide).
   **Accords** : « + note » ajoute jusqu'à 3 notes (ou chops) jouées avec celle du
   pas, réglables avec − / + / ±12, ✕ pour en retirer une. Le pad passe en 4 voix
   s'il était mono. En enregistrement live, des notes jouées ensemble (moins de
@@ -374,6 +375,11 @@ Stutter 4 et 3 : boucles hachées. Reverse : chaque son déclenché pendant
 l'effet joue à l'envers. Filtre LP, Filtre HP, Disto (saturation
 sans repliement), Reverb (envoie tout le mix dans la reverb), Bitcrush.
 
+Volume : sous fx, le mix n'est jamais plus fort que le même pattern sans fx
+(garde de volume du master, rendue à 1 dès que les fx se relâchent). Les fx
+enregistrés sur des pas se relâchent 6 ms avant le pas qui ne les a plus,
+pour que le premier temps du pattern suivant (chaîne) garde toute son attaque.
+
 Scratch et Scratch fast, comme sur le PO-33 : le dernier bout du son est
 « gratté » en avant puis en arrière, une fois tous les 2 pas (scratch) ou à
 chaque pas (scratch fast). Repeat : rejoue en boucle le dernier temps
@@ -528,8 +534,12 @@ Hermite à 4 points), mètre LUFS.
 
 ## Chaîne (onglet pat)
 
-16 cases au-dessus des pads, chacune avec un pattern et un nombre de
+16 cases au-dessus des pads (jusqu'à 64 : « +8 » ajoute une rangée,
+« −8 » retire une rangée vide), chacune avec un pattern et un nombre de
 répétitions. Tap sur une case : elle est choisie (cadre en couleur).
+Au-delà de 3 rangées, la grille des cases défile.
+- « chain » éteint : la chaîne est repliée sur une ligne (p1×2 p3 …, la case
+  qui joue en couleur). Tap sur la ligne = la déplier.
 - « chain » allumé : tap sur un pattern → il va dans la case choisie (il
   remplace celui qui y était, ou s'ajoute en fin de chaîne), puis la case
   suivante est choisie. Chain éteint : tap sur un pattern = l'éditer, comme avant.

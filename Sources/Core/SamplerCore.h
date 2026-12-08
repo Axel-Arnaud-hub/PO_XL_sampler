@@ -21,7 +21,7 @@ enum {
     SC_FX_SUBSTEPS = 8,   // intensités des effets enregistrées 8 fois par pas
     SC_MAX_SAMPLES = 256,
     SC_NUM_FX = 24,
-    SC_MAX_CHAIN = 256,  // 16 cases × 16 répétitions, dépliées
+    SC_MAX_CHAIN = 1024, // 64 cases × 16 répétitions, dépliées
     SC_MAX_SLICES = 16,
     SC_SCOPE_BINS = 128
 };

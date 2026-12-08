@@ -84,7 +84,13 @@ final class AppState: ObservableObject {
         didSet { if mode != oldValue { releaseArpKeys() } }
     }
     @Published var pattern = 0              // pattern affiché et édité
-    @Published var page = 0                 // page de 16 pas
+    @Published var pageSel = 0              // page de 16 pas choisie
+    /// Page de 16 pas affichée, ramenée dans la séquence du pad choisi (un pad de 16 pas après un pad de 64
+    /// restait sur la page 3 : la grille paraissait vide et les boutons de page étaient cachés).
+    var page: Int {
+        get { min(pageSel, max(0, (trackLength + 15) / 16 - 1)) }
+        set { pageSel = newValue }
+    }
     /// Grille fx en mode « edit » : toucher une case ouvre le choix de l'effet.
     @Published var fxEditMode = false {
         didSet { if fxEditMode { releaseAllFx() } else { fxSlotPicking = nil } }
@@ -745,9 +751,25 @@ final class AppState: ObservableObject {
         markDirty()
     }
 
-    // MARK: - Chaîne : 16 cases, chacune un pattern répété ×1 à ×16
+    // MARK: - Chaîne : 16 à 64 cases, chacune un pattern répété ×1 à ×16
 
-    static let chainSlots = 16
+    static let chainSlotsMin = 16, chainSlotsMax = 64
+    /// Cases affichées : réglage du projet, jamais moins que la chaîne remplie, par rangées de 8.
+    var chainSlots: Int {
+        let need = min(Self.chainSlotsMax, project.chain.count)
+        let n = max(Self.chainSlotsMin, project.chainSlots, need)
+        return min(Self.chainSlotsMax, (n + 7) / 8 * 8)
+    }
+
+    /// Ajoute (+1) ou retire (−1) une rangée de 8 cases ; on ne retire que des cases vides.
+    func chainRows(_ d: Int) {
+        let filledRows = (project.chain.count + 7) / 8 * 8
+        let n = chainSlots + 8 * d
+        guard n >= Self.chainSlotsMin, n <= Self.chainSlotsMax, d > 0 || n >= filledRows else { return }
+        project.chainSlots = n
+        chainSel = min(chainSel, n - 1)
+        markDirty()
+    }
     @Published var chainSel = 0   // case choisie
 
     func chainReps(_ i: Int) -> Int {
@@ -788,14 +810,14 @@ final class AppState: ObservableObject {
     func chainAssign(_ pat: Int) {
         normalizeChain()
         let i = min(chainSel, project.chain.count)
-        guard i < Self.chainSlots else { return }
+        guard i < chainSlots else { return }
         if i < project.chain.count {
             project.chain[i] = pat
         } else {
             project.chain.append(pat)
             project.chainReps.append(1)
         }
-        chainSel = min(Self.chainSlots - 1, i + 1)
+        chainSel = min(chainSlots - 1, i + 1)
         pattern = pat
         stepsVersion &+= 1
         applyChain()
@@ -803,7 +825,7 @@ final class AppState: ObservableObject {
     }
 
     func chainSelect(_ i: Int) {
-        chainSel = min(i, project.chain.count, Self.chainSlots - 1)
+        chainSel = min(i, project.chain.count, chainSlots - 1)
     }
 
     func chainRepeat(_ d: Int) {
@@ -828,7 +850,7 @@ final class AppState: ObservableObject {
     func chainDuplicate() {
         normalizeChain()
         let i = chainSel
-        guard i < project.chain.count, project.chain.count < Self.chainSlots else { return }
+        guard i < project.chain.count, project.chain.count < chainSlots else { return }
         project.chain.insert(project.chain[i], at: i + 1)
         project.chainReps.insert(project.chainReps[i], at: i + 1)
         chainSel = i + 1

@@ -781,5 +781,38 @@ snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4
     double h1=harm(1),h2=harm(2),h3=harm(3),h8=harm(8);
     char m[160]; snprintf(m,160,"init : notes identiques (écart %.1e), h2/h1 %.2f h3/h1 %.2f h8/h1 %.3f",diff,h2/h1,h3/h1,h8/h1);
     CHECK(na>1000 && diff<1e-6 && fabs(h2/h1-0.5)<0.08 && fabs(h3/h1-0.333)<0.06 && fabs(h8/h1-0.125)<0.03,m); }
+  // pattern chaîné après des fx en fin de pattern : le premier temps n'est pas « aspiré »
+  // + garde de volume : sous fx, pas plus fort que sans fx
+  { auto mk=[&](SamplerCore*&c){ c=sc_create(48000); const double sr=48000;
+      std::vector<float> k(24000), bb(96000);
+      for(int i=0;i<24000;i++){ double t=i/sr; k[i]=0.8*sin(2*M_PI*(50+120*exp(-t*30))*t)*exp(-t*6); }
+      for(int i=0;i<96000;i++) bb[i]=0.25*sin(2*M_PI*110*i/sr);
+      sc_load_sample(c,0,k.data(),k.data(),24000); sc_set_pad_sample(c,0,0);
+      sc_load_sample(c,1,bb.data(),bb.data(),96000); sc_set_pad_sample(c,1,1); sc_set_tempo(c,128); };
+    const int bar=(int)(48000*60/128.0*4), beat=bar/4;
+    for(int fx: {SC_FX_DISTORTION, SC_FX_UNISON, SC_FX_LOWPASS, SC_FX_LOOP16, SC_FX_PUMP, SC_FX_RING_MOD}){
+      SamplerCore*c; mk(c);
+      for(int p=0;p<2;p++){ sc_set_pattern_length(c,p,16); for(int s=0;s<16;s+=4) sc_set_step(c,p,0,s,1,0); for(int s=0;s<16;s++) sc_set_step(c,p,1,s,0.8f,0); }
+      for(int s=12;s<16;s++) sc_set_fx_automation(c,0,s,1u<<fx);
+      int ch[2]={0,1}; sc_set_chain(c,ch,2); sc_set_playing(c,1);
+      int total=bar*2+beat*2; std::vector<float> L(total),R(total);
+      for(int p=0;p<total;p+=256) sc_render(c,&L[p],&R[p],std::min(256,total-p));
+      auto rms=[&](int a){ double s2=0; for(int i=a;i<a+480;i++) s2+=L[i]*L[i]; return sqrt(s2/480); };
+      double worst=9; for(int w=0;w<5;w++) worst=std::min(worst, rms(bar+w*480)/(rms(bar+beat+w*480)+1e-9));
+      char m[128]; snprintf(m,128,"fx %d en fin de pattern : début du pattern chaîné à %.2f du 2e temps",fx,worst);
+      CHECK(worst>0.93,m); sc_destroy(c); }
+    double base=0;
+    for(int fx: std::initializer_list<int>{-1, SC_FX_DISTORTION, SC_FX_REVERB_THROW, SC_FX_OCTAVE_DOWN, SC_FX_UNISON}){
+      SamplerCore*c; mk(c); sc_set_pattern_length(c,0,16);
+      for(int s=0;s<16;s+=4) sc_set_step(c,0,0,s,1,0); for(int s=2;s<16;s+=4) sc_set_step(c,0,1,s,0.8f,0);
+      sc_set_playing(c,1); std::vector<float> L(bar*2),R(bar*2);
+      for(int p=0;p<bar*2;p+=256) sc_render(c,&L[p],&R[p],std::min(256,bar*2-p));
+      if(fx>=0) sc_set_fx(c,fx,1);
+      for(int p=0;p<bar*2;p+=256) sc_render(c,&L[p],&R[p],std::min(256,bar*2-p));
+      double s2=0; for(int i=bar;i<bar*2;i++) s2+=L[i]*L[i]+R[i]*R[i];
+      double r=sqrt(s2/bar/2); if(fx<0){ base=r; sc_destroy(c); continue; }
+      char m[128]; snprintf(m,128,"fx %d tenu : %+.1f dB par rapport au pattern sans fx",fx,20*log10(r/base));
+      CHECK(r<=base*1.06,m); sc_destroy(c); }
+  }
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }
