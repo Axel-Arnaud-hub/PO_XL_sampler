@@ -129,26 +129,48 @@ glisse-les tous dans la playlist au même endroit, au tempo indiqué.
 
 ## Effets par pad (onglet « effets » de l'éditeur)
 
-- **Saturation** : six types (douce, lampe, dure, repli, gabber) calculés sans
+L'onglet FX est un **rack** : seuls les effets ajoutés s'affichent, chacun dans
+une carte repliable (en-tête : nom, résumé ; touche-la pour l'ouvrir). Dans une
+carte ouverte, « bypass » coupe l'effet sans perdre ses réglages et
+« ✕ remove » le retire. « + fx » ouvre le choix des 9 effets (« on » = déjà
+dans le rack). L'ordre de traitement est fixe :
+eq → drive → lofi → comp → ott → chorus → res → sidechain → out (les envois partent après le sidechain).
+
+- **eq** : grave (100 Hz), médium balayable (200 Hz à 6 kHz) et aigu (8 kHz),
+  ±12 dB.
+- **drive** : six types (douce, lampe, dure, repli, gabber) calculés sans
   repliement audible, avec drive, tonalité et mix. Presets : chaud, tape,
   crunch, hard techno, hardcore, gabber, fold.
-- **Lofi** : réduction des bits (24 = off) et de la fréquence (48 kHz = off).
-- **Envois** vers la reverb et le delay partagés. Leur durée, le temps du
-  delay (1/16 à 1/2, synchronisé au tempo), la réinjection, la tonalité et le
-  ping-pong se règlent dans Réglages.
-- **Sidechain** : le son se creuse sur les pas choisis, puis remonte selon la
+- **lofi** : réduction des bits (24 = off) et de la fréquence (48 kHz = off).
+- **comp** : compresseur 4:1, « amount » descend le seuil (−6 à −36 dB) avec
+  rattrapage automatique ; « punch » : attaque de 0,5 ms (écrase) à 30 ms
+  (laisse passer l'attaque).
+- **ott** : compresseur multibande façon OTT (recodé, OTT lui-même est un
+  plugin fermé). Trois bandes (coupures 88 Hz et 2,5 kHz), chacune compressée
+  vers le bas au-dessus d'un seuil et remontée en dessous d'un autre. Mêmes
+  réglages qu'OTT : depth (mix), time (attaque et retour, ×0,1 à ×10), in, out,
+  upward, downward, et le gain de chaque bande (L, M, H).
+- **chorus** : deux voix stéréo (12 à 24 ms), mix et vitesse.
+- **res** : résonateur, trois cordes accordées sur la fondamentale, la tierce et
+  la quinte de la gamme du projet (Réglages). − / + change l'octave ; mix et
+  decay (durée de résonance). La résonance continue après le son.
+- **sends** : envois vers la reverb et le delay (bus au choix).
+- **sidechain** : le son se creuse sur les pas choisis, puis remonte selon la
   courbe (comme Kickstart). Profondeur, courbe, durée (1/4 de pas à 2 temps),
   pas déclencheurs (16 cases, ou presets noires, croches, contretemps...).
   Il agit pendant la lecture.
-- « copier ces effets sur la banque » applique les réglages aux 15 autres pads.
+- **out level** (toujours en bas) : volume du pad après tous ses effets, envois
+  compris. Le « volume » de MAIN reste avant les effets.
+- « copy → bank » copie le rack et ses réglages sur les 15 autres pads.
 
 ## Synthé de kick
 
 Dans **éditer**, sur un pad vide : « créer un synthé de kick » (ou « → synthé
 kick » sur un pad qui contient un sample). L'écran du synthé montre la forme
-d'onde (touche-la pour écouter) et neuf presets : init (sinus simple avec chute
+d'onde (touche-la pour écouter) et ses presets : init (sinus simple avec chute
 de hauteur, sans clic ni saturation), bouncy, hardbounce, hard techno, hardcore,
-gabber, hardstyle, zaag et double. Tous sont accordés sur C2 (65,41 Hz), comme le synthé de basse. Réglages : accord (avec la note), punch et vitesse de
+gabber, hardstyle, zaag, double, puis des classiques courts (120 à 300 ms) :
+909, 808 short, house, tight, punchy, thud, electro, minimal. Tous sont accordés sur C2 (65,41 Hz), comme le synthé de basse. Réglages : accord (avec la note), punch et vitesse de
 la chute de hauteur, longueur, courbe (bouncy ou tenu), grondement de la
 queue, click, saturation (douce, dure, gabber), drive et tonalité.
 
@@ -173,6 +195,8 @@ sample. En mode **jouer**, il se joue sur la gamme.
 Dans **éditer**, sur un pad vide : « synthé de basse ». Presets : donky,
 hardbounce, bouncy, reverse bass, reese, hyperpop, B3K. Un mini-clavier permet
 d'essayer les notes et les sauts d'octave directement sur l'écran du synthé.
+Les réglages changés pendant la lecture s'entendent tout de suite, y compris
+sur une note liée en glissando qui sonne depuis longtemps.
 
 Réglages : forme d'onde (scie, carré, sinus), octave, désaccord (reese), sub,
 couche à l'octave supérieure, rebond de hauteur et sa vitesse, filtre
@@ -273,7 +297,13 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
     octave + = bondit, octave − = accroupi, reverse = moonwalk en miroir,
     filter lp = sous l'eau (lent, bulles), filter hp = nerveux, disto = rage
     (étincelles, l'écran tremble), scratch = DJ (platine), tape stop = s'effondre,
-    ring mod = robot (antenne), half speed = ralenti, pitch dive = plonge dans le sol ;
+    ring mod = robot (antenne), half speed = ralenti, pitch dive = plonge dans le sol,
+    delay throw = lance un bras et ses copies repartent à gauche puis à droite,
+    wow = son corps ondule, roll accel = bout de headbang qui se répète de plus en plus
+    vite (un point par répétition), glitch = frappes numériques (macroblocs, mini-lui
+    en 2 × 2, miroir, gros pixels, double décalé, négatif, rangées de bits), freeze =
+    se fige pendant que le givre monte du sol, noise riser = du bruit monte du sol et
+    il se dresse les bras en l'air ;
   - **calques** (s'ajoutent à n'importe quel mouvement) : unison = deux clones,
     reverb = traînée, pump = écrasé à chaque temps, bitcrush = gros pixels.
   Un tap dessus lance un pas spécial. À l'arrêt, il respire tranquillement.
@@ -324,7 +354,17 @@ accords en mode jouer ou laisser traîner les queues de reverb d'un sample.
     le temps avec un flou de vitesse ; tape stop : tout ralentit, s'affaisse, s'éteint ;
   - ring mod : reflet chromé sur chaque temps ; pump : zoom et lumière qui s'écrase
     sur le temps ; half speed : ralenti avec traînées ; pitch dive : le visage coule
-    et crie / les doigts fondent.
+    et crie / les doigts fondent ;
+  - delay throw : copies lancées à gauche puis à droite (3/16 de temps), le visage
+    crie et suit les échos du regard ; wow : tout ondule lentement, sourcils qui tanguent ;
+  - roll accel : le dernier demi-temps se répète deux fois plus vite à chaque temps
+    tenu, avec un zoom ; yeux qui s'ouvrent / mains crispées ;
+  - glitch : sur 3 pas sur 4, une frappe numérique (macroblocs, pixel sort, tuiles,
+    miroir, gros pixels, double décalé, négatif) et des rangées de bits ; un tic / une
+    main qui change de geste d'un coup ;
+  - freeze : l'image se fige, le givre avance des bords vers le centre ;
+  - noise riser : du bruit monte du bas sur 8 temps, l'image se soulève ; sourcils et
+    mâchoire qui montent / mains qui se tendent vers le haut.
 - Ce qui fait réagir les visages : chaque pad déclenché (classé kick, snare/clap ou
   hat d'après le début de son son) et l'analyse du son de sortie (FFT : graves,
   mediums, aigus, attaques), donc ça marche aussi avec une boucle sur un seul pad.
@@ -389,6 +429,12 @@ Ring mod : son métallique (modulation en anneau). Pump : pompage façon
 sidechain sur chaque temps, même sans kick. Half speed : demi-tempo, chaque
 temps est rejoué sur deux, une octave plus bas. Pitch dive : la hauteur
 plonge sur 2 temps puis reste en bas tant que le pad est tenu.
+Delay throw : le mix part dans un écho ping-pong de 3 pas ; l'écho continue
+après le relâché. Wow : la bande ondule, la hauteur flotte. Roll accel : la
+dernière croche est rejouée de plus en plus vite (1/8 → 1/32 sur 8 pas).
+Glitch : à chaque pas, au hasard, stutter, reverse, octave haut ou bas, ou
+hachage. Freeze : le son se fige en nappe granulaire. Noise riser : un bruit
+blanc filtré monte de 300 Hz à 12 kHz.
 Reverse marche aussi sur le synthé basse et le kick.
 
 **Choisir les effets de la grille** : bouton « edit » au-dessus de « no fx »,
@@ -407,7 +453,8 @@ revenir aux pads.
 Sur l'accueil, « fx grid » règle la grille de départ de tous les **nouveaux**
 projets (« reset » = grille d'origine). Les projets existants gardent la leur.
 
-**Intensité au doigt** (filtre lp, filtre hp, disto, reverb, bitcrush, tape stop, ring mod, pump, pitch dive) : tiens le
+**Intensité au doigt** (filtre lp, filtre hp, disto, reverb, bitcrush, tape stop, ring mod, pump, pitch dive,
+delay throw, wow, glitch, freeze, noise riser) : tiens le
 pad et glisse vers le haut ou le bas. Une jauge remplit le pad et affiche la
 valeur (0 à 100).
 - filtre lp : vers le haut, il s'ouvre ; vers le bas, il se ferme (60 Hz à 18 kHz) ;
@@ -419,6 +466,11 @@ valeur (0 à 100).
 - ring mod : fréquence, de 30 Hz à 1,9 kHz ;
 - pump : profondeur du pompage ;
 - pitch dive : profondeur, de 1 à 24 demi-tons (50 = une octave).
+- delay throw : réinjection de l'écho (35 à 85 %) ;
+- wow : profondeur de l'ondulation ;
+- glitch : chaos (part des pas qui partent en glitch, de 40 à 100 %) ;
+- freeze : taille des grains (40 à 200 ms) ;
+- noise riser : durée de la montée, de 4 à 16 pas.
 L'intensité est gardée pour le prochain appui et sauvée avec le projet. Avec ●
 armé, elle s'enregistre sur chaque pas avec l'effet : un balayage de filtre
 se rejoue à chaque tour. L'intensité est notée 8 fois par pas, le balayage
@@ -485,8 +537,11 @@ Dans l'onglet **mix**, la ligne `bus` montre les bus du projet :
 - `+` : nouveau bus (reverb, convolution ou delay), 8 au plus dont 2 convolutions.
 
 Réglages :
-- **reverb** : taille, durée, pré-délai, amorti, diffusion, modulation, gel
-  (la queue tient à l'infini) ;
+- **reverb** : taille, durée (jusqu'à 60 s), pré-délai, amorti, diffusion,
+  modulation, gel (la queue tient à l'infini), **shimmer** : la queue est
+  remontée d'une octave et réinjectée, chaque tour ajoute une octave (reverb
+  ambiante façon Valhalla, recodée). « shimmer preset » règle tout d'un coup :
+  taille 100 %, 18 s, diffusion 90 %, modulation 60 %, shimmer 60 % ;
 - **convolution** : réponse intégrée (pièce, hall, plate, cathédrale,
   ressort, tôle, lo-fi, inversée) ou **importée** (n'importe quel fichier
   audio : vraie salle, ampli, objet tapé…), longueur, inversée, pré-délai ;
@@ -494,7 +549,12 @@ Réglages :
   réinjection (au-delà de 100 % ça s'emballe, la saturation le retient),
   ping-pong, wow (bande qui flotte), saturation ;
 - pour tous : retour, coupe-bas, coupe-haut (dans la boucle pour le delay),
-  largeur stéréo, ducking (le retour se creuse quand le son envoyé joue).
+  largeur stéréo, ducking (le retour se creuse quand le son envoyé joue) ;
+- **sidechain** (pour tous, en bas de l'écran du bus) : le retour pompe sur les
+  temps comme le sidechain des pads : profondeur, courbe, durée (1/4 de pas à
+  2 temps) et pas déclencheurs (1/4, 1/8, contretemps, 1 & 3, tous, ou à la main).
+  Il ne joue que quand le séquenceur tourne. Pratique pour une reverb ou un delay
+  qui respire avec le kick.
 
 Les anciens projets gardent leur réglage : la reverb et le delay globaux
 deviennent « rev 1 » et « dly 1 ».

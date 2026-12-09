@@ -814,5 +814,96 @@ snprintf(m,128,"nudge −0,4 au retour du pas 1 : %.2f pas",d); CHECK(fabs(d+0.4
       char m[128]; snprintf(m,128,"fx %d tenu : %+.1f dB par rapport au pattern sans fx",fx,20*log10(r/base));
       CHECK(r<=base*1.06,m); sc_destroy(c); }
   }
+  // synthé basse : un réglage changé pendant la lecture s'entend sur la note liée qui sonne déjà
+  { auto*b=sc_create(48000); float g[SC_B_COUNT]={0,0,0,0,0,0,20,8000,0,0,100,1,1500,0,0,0,1, 0,0.5f,1,0,0,0,120,0,0,2,0,0,1,0,0,0,0,300,0,0,20};
+    for(int i=38;i<SC_B_COUNT;i++) g[i]=NAN; g[SC_B_CUTOFF]=6000; g[SC_B_LENGTH]=8000; g[SC_B_GLIDE]=60;
+    sc_set_pad_bass(b,2,g,SC_B_COUNT); sc_set_tempo(b,120); sc_set_pattern_length(b,0,16);
+    for(int s2=0;s2<16;s2+=2) sc_set_step(b,0,2,s2,0.7f,0); sc_set_playing(b,1);
+    std::vector<float> L(48000),R(48000);
+    auto hf=[&](){ for(int p2=0;p2<48000;p2+=256) sc_render(b,&L[p2],&R[p2],std::min(256,48000-p2)); double d=0,e=0; for(int i=24000;i<48000;i++){ d+=(L[i]-L[i-1])*(L[i]-L[i-1]); e+=L[i]*L[i]; } return d/(e+1e-12); };
+    hf(); double before=hf(); g[SC_B_CUTOFF]=150; sc_set_pad_bass(b,2,g,SC_B_COUNT); hf(); double after=hf();
+    char m[128]; snprintf(m,128,"basse liée : brillance %.3g → %.3g après coupure baissée en lecture",before,after);
+    CHECK(after<0.3*before,m); sc_destroy(b); }
+  // volume après effets du pad (saturation comprise, envois compris)
+  { auto lvl=[&](float level){ auto*b=sc_create(48000); std::vector<float> sn(48000); for(int i=0;i<48000;i++) sn[i]=0.3f*sin(2*M_PI*110*i/48000.0);
+      sc_load_sample(b,0,sn.data(),sn.data(),48000); sc_set_pad_sample(b,0,0);
+      sc_set_pad_param(b,0,SC_P_DRIVE_TYPE,3); sc_set_pad_param(b,0,SC_P_DRIVE,0.8f); sc_set_pad_param(b,0,SC_P_LEVEL,level);
+      sc_trigger(b,0,1,0,-1); std::vector<float> L(24000),R(24000); for(int p2=0;p2<24000;p2+=256) sc_render(b,&L[p2],&R[p2],std::min(256,24000-p2));
+      double e=0; for(int i=4800;i<24000;i++) e+=L[i]*L[i]; sc_destroy(b); return sqrt(e/19200); };
+    double a=lvl(1), h=lvl(0.5f); char m[96]; snprintf(m,96,"volume après effets : %.3f → %.3f à 50 %%",a,h);
+    CHECK(a>0.05 && fabs(h/a-0.5)<0.03,m); }
+  // nouveaux fx punch-in et effets de pad : sons finis, pas d'explosion, retour au sec après relâché
+  { const double sr=48000;
+    auto setup=[&](SamplerCore*c){ int N=24000; std::vector<float> k(N),b(48000),h(4000);
+      for(int i=0;i<N;i++){ double t=i/sr; k[i]=0.8*sin(2*M_PI*(50+120*exp(-t*30))*t)*exp(-t*8); }
+      for(int i=0;i<48000;i++) b[i]=0.25*tanh(3*sin(2*M_PI*110*i/sr));
+      unsigned r=1; for(int i=0;i<4000;i++){ r=r*1664525+1013904223; h[i]=((r>>9)/4194304.0-1)*0.3*exp(-i/400.0); }
+      sc_load_sample(c,0,k.data(),k.data(),N); sc_set_pad_sample(c,0,0);
+      sc_load_sample(c,1,b.data(),b.data(),48000); sc_set_pad_sample(c,1,1);
+      sc_load_sample(c,2,h.data(),h.data(),4000); sc_set_pad_sample(c,2,2);
+      sc_set_tempo(c,130); sc_set_pattern_length(c,0,16);
+      for(int s2=0;s2<16;s2+=4) sc_set_step(c,0,0,s2,1,0); for(int s2=2;s2<16;s2+=4) sc_set_step(c,0,1,s2,0.8f,0); for(int s2=0;s2<16;s2++) sc_set_step(c,0,2,s2,0.6f,0);
+      sc_set_playing(c,1); };
+    const int bar=(int)(sr*60/130*4);
+    auto rms=[&](const std::vector<float>&L,int a,int b){ double s2=0; for(int i=a;i<b;i++) s2+=L[i]*L[i]; return sqrt(s2/(b-a)); };
+    auto fin=[&](const std::vector<float>&L){ for(float x:L) if(!std::isfinite(x)||fabsf(x)>1.0f) return false; return true; };
+    double dry=0;
+    { auto*c=sc_create(sr); setup(c); std::vector<float> L(bar*4),R(bar*4); for(int p=0;p<bar*4;p+=256) sc_render(c,&L[p],&R[p],std::min(256,bar*4-p)); dry=rms(L,bar*3,bar*4); sc_destroy(c); }
+    for(int fx=SC_FX_DELAY_THROW; fx<SC_NUM_FX; fx++){
+      auto*c=sc_create(sr); setup(c); std::vector<float> L(bar*4),R(bar*4);
+      for(int p=0;p<bar;p+=256) sc_render(c,&L[p],&R[p],std::min(256,bar-p));
+      sc_set_fx(c,fx,1); for(int p=bar;p<bar*2;p+=256) sc_render(c,&L[p],&R[p],std::min(256,bar*2-p));
+      double diff=0; for(int i=bar;i<bar*2;i++) diff+=fabs(L[i]-L[i-bar]); diff/=bar;
+      sc_set_fx(c,fx,0); for(int p=bar*2;p<bar*4;p+=256) sc_render(c,&L[p],&R[p],std::min(256,bar*4-p));
+      double after=rms(L,bar*3,bar*4);
+      char m[128]; snprintf(m,128,"fx %d : écart sous fx %.3f, après relâché %.3f (sec %.3f)",fx,diff,after,dry);
+      CHECK(fin(L) && diff>0.005 && fabs(after/dry-1)<0.05,m); sc_destroy(c); }
+    struct PF{const char*n; std::vector<std::pair<int,float>> ps;};
+    std::vector<PF> pf={{"comp",{{SC_P_COMP,0.8f}}},{"eq",{{SC_P_EQ_LOW,8},{SC_P_EQ_MID,-6},{SC_P_EQ_HIGH,6}}},
+      {"chorus",{{SC_P_CHORUS,0.8f}}},{"res",{{SC_P_RES,0.8f},{SC_P_RES_DECAY,0.9f}}},{"ott",{{SC_P_OTT,1.0f}}}};
+    for(auto&q:pf){ auto*c=sc_create(sr); setup(c); for(int pad=0;pad<3;pad++) for(auto&pp:q.ps) sc_set_pad_param(c,pad,pp.first,pp.second);
+      std::vector<float> L(bar*2),R(bar*2); for(int p=0;p<bar*2;p+=256) sc_render(c,&L[p],&R[p],std::min(256,bar*2-p));
+      double w=rms(L,bar,bar*2); char m[96]; snprintf(m,96,"pad %s : rms %.3f (sec %.3f)",q.n,w,dry);
+      CHECK(fin(L) && w>0.05 && fabs(w-dry)>0.005,m); sc_destroy(c); }
+    // OTT : rapproche les niveaux (le hat discret remonte par rapport au kick)
+    { auto crest=[&](float depth){ auto*c=sc_create(sr); setup(c); sc_set_pad_param(c,2,SC_P_OTT,depth); sc_set_pad_param(c,0,SC_P_OTT,depth); sc_set_pad_param(c,1,SC_P_OTT,depth);
+        std::vector<float> L(bar*2),R(bar*2); for(int p=0;p<bar*2;p+=256) sc_render(c,&L[p],&R[p],std::min(256,bar*2-p));
+        double pk=0; for(int i=bar;i<bar*2;i++) pk=std::max(pk,(double)fabsf(L[i])); double r2=rms(L,bar,bar*2); sc_destroy(c); return pk/r2; };
+      double a=crest(0), b=crest(1); char m[96]; snprintf(m,96,"OTT : facteur de crête %.2f → %.2f",a,b); CHECK(b<a*0.85,m); }
+    // résonateur : la queue sonne après le dernier coup (pad qui ne joue plus)
+    { auto*c=sc_create(sr); std::vector<float> h(2000); for(int i=0;i<2000;i++) h[i]=0.5f*expf(-i/100.0f)*((i*7919)%13-6)/6.0f;
+      sc_load_sample(c,0,h.data(),h.data(),2000); sc_set_pad_sample(c,0,0); sc_set_pad_param(c,0,SC_P_RES,1); sc_set_pad_param(c,0,SC_P_RES_DECAY,1);
+      sc_trigger(c,0,1,0,-1); std::vector<float> L(48000),R(48000); for(int p=0;p<48000;p+=256) sc_render(c,&L[p],&R[p],std::min(256,48000-p));
+      double t=rms(L,24000,30000); char m[96]; snprintf(m,96,"résonateur : queue à 0,5 s %.4f",t); CHECK(t>0.002 && fin(L),m); sc_destroy(c); }
+  }
+  // reverb shimmer : la queue monte d'une octave et reste longue, sans s'emballer
+  { auto run=[&](float shim, double &hiRatio, double &tail, bool &ok){ auto*c=sc_create(48000);
+      std::vector<float> s(24000); for(int i=0;i<24000;i++) s[i]=0.5f*sinf(2*M_PI*220*i/48000.0f)*(i<12000?1.f:0.f);
+      sc_load_sample(c,0,s.data(),s.data(),24000); sc_set_pad_sample(c,0,0); sc_set_pad_param(c,0,SC_P_REVERB,1); sc_set_pad_param(c,0,SC_P_REVERB_BUS,0);
+      sc_set_bus_param(c,0,SC_BUS_DECAY,15); sc_set_bus_param(c,0,SC_BUS_SIZE,1); sc_set_bus_param(c,0,SC_BUS_SHIMMER,shim);
+      sc_set_bus_param(c,0,SC_BUS_LOWCUT,20); sc_set_bus_param(c,0,SC_BUS_HIGHCUT,20000);
+      sc_trigger(c,0,1,0,-1); int N=48000*8; std::vector<float> L(N),R(N); for(int p=0;p<N;p+=256) sc_render(c,&L[p],&R[p],std::min(256,N-p));
+      ok=true; for(float x:L) if(!std::isfinite(x)||fabsf(x)>1.0f) ok=false;
+      // énergie autour de 440/880 Hz contre 220 Hz entre 3 et 4 s (Goertzel)
+      auto gz=[&](double f){ double w=2*M_PI*f/48000, cw=2*cos(w), s1=0,s2=0; for(int i=48000*3;i<48000*4;i++){ double s0=L[i]+cw*s1-s2; s2=s1; s1=s0; } return s1*s1+s2*s2-cw*s1*s2; };
+      hiRatio=(gz(440)+gz(880))/(gz(220)+1e-12);
+      double e=0; for(int i=48000*7;i<48000*8;i++) e+=L[i]*L[i]; tail=sqrt(e/48000); sc_destroy(c); };
+    double h0,t0,h1,t1; bool ok0,ok1; run(0,h0,t0,ok0); run(0.7f,h1,t1,ok1);
+    char m[160]; snprintf(m,160,"shimmer : octaves/fondamentale %.2f → %.2f, queue à 7 s %.4f → %.4f",h0,h1,t0,t1);
+    CHECK(ok0 && ok1 && h1>3*h0 && t1>0.0005 && t1<0.3,m); }
+  // sidechain d'un bus : le retour se creuse au début de chaque temps et remonte à la fin
+  { auto run=[&](float depth, int busType){ auto*c=sc_create(48000); std::vector<float> b(96000);
+      for(int i=0;i<96000;i++) b[i]=0.3f*sinf(2*M_PI*110*i/48000.0f);
+      sc_load_sample(c,0,b.data(),b.data(),96000); sc_set_pad_sample(c,0,0);
+      int bus=busType==SC_BUS_DELAY?1:0; sc_set_pad_param(c,0,busType==SC_BUS_DELAY?SC_P_DELAY:SC_P_REVERB,1);
+      sc_set_pad_param(c,0,busType==SC_BUS_DELAY?SC_P_DELAY_BUS:SC_P_REVERB_BUS,bus);
+      sc_set_bus_param(c,bus,SC_BUS_SC_DEPTH,depth); sc_set_bus_param(c,bus,SC_BUS_SC_LENGTH,4); sc_set_bus_param(c,bus,SC_BUS_SC_MASK,4369);
+      sc_set_tempo(c,120); sc_set_pattern_length(c,0,16); sc_set_step(c,0,0,0,1,0); sc_set_step(c,0,0,8,1,0); sc_set_playing(c,1);
+      int N=48000*4; std::vector<float> L(N),R(N); for(int p=0;p<N;p+=256) sc_render(c,&L[p],&R[p],std::min(256,N-p)); sc_destroy(c); return L; };
+    for(int ty: {SC_BUS_REVERB, SC_BUS_DELAY}){ auto A=run(0,ty), B=run(1,ty); const int beat=24000; double e0=0,e1=0; bool ok=true;
+      for(int i=0;i<(int)A.size();i++){ if(!std::isfinite(B[i])) ok=false; }
+      for(int bt=2;bt<8;bt++){ for(int i=0;i<beat/8;i++){ double d=A[bt*beat+i+200]-B[bt*beat+i+200]; e0+=d*d; double d2=A[bt*beat+beat-beat/8+i]-B[bt*beat+beat-beat/8+i]; e1+=d2*d2; } }
+      char m[128]; snprintf(m,128,"sidechain bus %s : écart début de temps %.4f, fin %.4f",ty==SC_BUS_DELAY?"delay":"reverb",sqrt(e0),sqrt(e1));
+      CHECK(ok && sqrt(e0)>0.5 && sqrt(e0)>3*sqrt(e1)+1e-6,m); } }
   printf("%s (%d échecs)\n", fails? "ÉCHEC":"TOUT OK", fails); return fails;
 }
